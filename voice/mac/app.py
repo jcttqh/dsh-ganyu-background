@@ -19,49 +19,46 @@ def exclusive(folder):
         yield
 
 
-def measure(engine, text):
-    """Wall time to usable 40 kHz audio, not to raw guide or device playback."""
+def measure(engine, text, *, decoder=None):
+    """Exercise the exact playback buffer without preparing or opening an output."""
+    import io
+    import math
+    import wave
     import numpy as np
-    duration = start_audio = queued_until = gaps = peak = 0.
-    blocks = 0
+    from audio_out import encode_sentence
     start = time.perf_counter()
-
-    def emit(block):
-        nonlocal duration, start_audio, queued_until, gaps, blocks, peak
-        samples = np.asarray(block)
-        if samples.ndim != 1 or not np.isfinite(samples).all():
-            raise ValueError("合成音频无效")
-        if not samples.size:
-            return
-        peak = max(peak, float(np.max(np.abs(samples))))
-        now = time.perf_counter() - start
-        if not blocks:
-            start_audio = now
-        else:
-            gaps += max(0, now - queued_until)
-        blocks += 1
-        seconds = len(samples) / 40000
-        duration += seconds
-        queued_until = max(now, queued_until) + seconds
-
-    engine.synth(text, emit, lambda: False)
+    results = []
+    engine.synth(text, results.append, lambda: False)
+    if len(results) != 1:
+        raise ValueError("未收到完整的单句语音")
+    raw, data = encode_sentence(results[0])
     elapsed = time.perf_counter() - start
-    if not blocks or peak < .0001:
-        raise ValueError("未收到有效的甘雨声音")
-    return (f"首包 {start_audio*1000:.0f} ms   合成 {elapsed:.2f} s   音频 {duration:.2f} s   "
-            f"实时率 {elapsed/duration:.2f}   分块 {blocks}   预计缺口 {gaps*1000:.0f} ms")
+    with wave.open(io.BytesIO(data), "rb") as reader:
+        duration = reader.getnframes() / reader.getframerate()
+        pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype="<i2")
+    peak = float(np.max(np.abs(pcm.astype(np.int32)))) / 32768
+    if peak < .00001 or peak > .38 or pcm[0] or pcm[-1]:
+        raise ValueError("音频电平或边界异常")
+    if decoder is not None:
+        player = decoder(data)
+        if abs(player.duration() - duration) > .01 or player.isPlaying():
+            raise ValueError("系统解码自检未通过")
+    return (f"整句就绪 {elapsed*1000:.0f} ms   音频 {duration:.2f} s   "
+            f"实时率 {elapsed/duration:.2f}   输出峰值 {20*math.log10(peak):.1f} dBFS   "
+            f"原始最大相邻跳变 {np.max(np.abs(np.diff(raw))):.3f}")
 
 
 def bench(device):
     from controller import backend_for
+    from audio_out import native_player
     print("正在静音自检，仅使用内置测试句，不读取会话。", flush=True)
     start = time.perf_counter()
     engine = backend_for(device)
     print(f"{engine.name}  加载 {time.perf_counter()-start:.2f} s", flush=True)
     for label, line in [("首次", "嗯，我在。"), ("预热后", "早上好，今天也请多关照。"),
                         ("连续输出", "不用着急，我会把今天的工作安排好，我们一件一件来。")]:
-        print(label, measure(engine, line), flush=True)
-    print("首包为完成变声的第一块音频。实时率小于 1 表示平均合成速度快于播放，缺口按收到首包即播放估算。")
+        print(label, measure(engine, line, decoder=native_player), flush=True)
+    print("静音自检通过。已检查整句合成、变声、输出波形和系统文件解码。未播放声音，无法检验实际听感或扬声器。")
 
 
 def main():

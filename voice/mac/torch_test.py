@@ -1,4 +1,4 @@
-"""Test streaming offline. Pass --real --device cpu|mps for a local model check.
+"""Test whole-phrase synthesis. Pass --real --device cpu|mps for a local check.
 
 No files are played, saved or uploaded. Default tests need NumPy only.
 """
@@ -38,14 +38,15 @@ class FakeTalker:
 
 class FakeUtterance:
     def __init__(self, pipe, style, emit, start, seed):
-        self.pipe, self.emit, self.jobs = pipe, emit, []
+        self.pipe = pipe
         pipe.style, pipe.seed = style, seed
 
     def collect(self, module, args, output):
-        self.emit(np.arange(6, dtype=np.float64)[::2] + output)
+        raise AssertionError("No prefix should pass through RVC")
 
     def finish(self, wav, sr):
-        return wav
+        self.pipe.calls.append((wav.tolist(), sr))
+        return np.arange(6, dtype=np.float64)[::2]
 
 
 class TestBackend(unittest.TestCase):
@@ -56,7 +57,7 @@ class TestBackend(unittest.TestCase):
         b.model = SimpleNamespace(model=SimpleNamespace(talker=talker))
         b.anchor = talker
         b._torch = SimpleNamespace(inference_mode=nullcontext, manual_seed=lambda n: None)
-        b.pipeline = SimpleNamespace()
+        b.pipeline = SimpleNamespace(calls=[])
         stub = SimpleNamespace(Utterance=FakeUtterance)
         self.enterContext(patch.dict(sys.modules, stream_voice=stub))
 
@@ -71,21 +72,34 @@ class TestBackend(unittest.TestCase):
         with self.assertRaises(ValueError):
             _select_device(torch, "unsupported")
 
-    def test_cancel_reuse_and_order(self):
+    def test_cancel_reuse_and_whole_phrase(self):
         chunks = []
         b = self.backend
         b.synth("你好", chunks.append, lambda: True)
+        b.synth("你好", chunks.append, lambda: bool(self.talker.hooks))
         self.assertFalse(chunks)
-        b.synth("你好", chunks.append, lambda: bool(chunks))
-        self.assertEqual(len(chunks), 1)
+        self.assertFalse(b.pipeline.calls)
         self.assertFalse(self.talker.hooks)
-        chunks.clear()
         b.synth("你好", chunks.append, lambda: False)
         self.assertEqual(self.talker.text, "你好。")
         self.assertEqual(b.pipeline.style, "warm")
         self.assertEqual(b.pipeline.seed, SEED)
-        self.assertEqual([x.tolist() for x in chunks], [[0, 2, 4], [1, 3, 5], [1, 1]])
+        self.assertEqual(b.pipeline.calls, [([1, 1], 24000)])
+        self.assertEqual([x.tolist() for x in chunks], [[0, 2, 4]])
         self.assertTrue(all(x.dtype == np.float32 and x.flags.c_contiguous for x in chunks))
+        self.assertFalse(self.talker.hooks)
+
+    def test_cancel_during_conversion(self):
+        chunks = []
+        self.backend.synth("你好", chunks.append, lambda: bool(self.backend.pipeline.calls))
+        self.assertEqual(len(self.backend.pipeline.calls), 1)
+        self.assertFalse(chunks)
+        self.assertFalse(self.talker.hooks)
+
+    def test_partial_hook_registration_cleaned_up(self):
+        with patch.object(self.talker, "register_forward_pre_hook", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.backend.synth("你好", self.fail, lambda: False)
         self.assertFalse(self.talker.hooks)
 
     def test_callback_error(self):
@@ -111,9 +125,18 @@ def smoke(device):
             chunks.append(chunk)
             print(f"{backend.name} {chunk.size} samples at {time.perf_counter() - start:.3f}s")
 
-        backend.synth(text, emit, lambda: abort and bool(chunks))
-        assert len(chunks) == 1 if abort else len(chunks) >= 2
-        assert np.max(np.abs(np.concatenate(chunks))) > .002
+        checks = 0
+
+        def cancelled():
+            nonlocal checks
+            checks += 1
+            return abort and checks >= 3  # After entering model generation.
+
+        backend.synth(text, emit, cancelled)
+        if abort:
+            assert not chunks
+        else:
+            assert len(chunks) == 1 and np.max(np.abs(chunks[0])) > .002
         return chunks
 
     try:

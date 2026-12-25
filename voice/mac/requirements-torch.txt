@@ -54,7 +54,10 @@ pydantic-core==2.50.5
 pydub==0.25.1
 pygments==2.21.1
 pyobjc-core==13.1
+pyobjc-framework-avfoundation==13.1
 pyobjc-framework-cocoa==13.1
+pyobjc-framework-coreaudio==13.1
+pyobjc-framework-coremedia==13.1
 pyobjc-framework-quartz==13.1
 pyobjc-framework-webkit==13.1
 python-dateutil==4.0.0
@@ -73,7 +76,6 @@ semantic-version==2.10.0
 sentencepiece==0.2.3
 setuptools==81.0.0
 shellingham==1.5.4
-sounddevice==0.5.6
 soundfile==0.14.0
 sox==1.4.1
 soxr==1.2.0

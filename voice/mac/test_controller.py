@@ -131,6 +131,7 @@ class ControllerTests(unittest.TestCase):
                             factory=lambda _: self.engine, directory=self.root)
         self.addCleanup(self.c.close)
         self.addCleanup(self.engine.resume.set)
+        self.c.set_muted(False)
         self.c.set_meter(False)
         wait_for(lambda: self.c.ready)
 
@@ -322,6 +323,56 @@ class ControllerTests(unittest.TestCase):
         c.close()
         self.assertFalse(c.worker.is_alive())
         self.assertTrue(self.audio.closed and self.link.closed)
+
+    def test_first_start_upgrade_and_explicit_opt_in(self):
+        folder = self.root / "migrated"
+        folder.mkdir()
+        def launch():
+            return Controller(audio=MemoryAudio(), harness=MemoryLink(),
+                              factory=lambda _: MemoryEngine(), directory=folder)
+        for old in (None, {"muted": False, "meter": False}):
+            if old:
+                (folder / "preferences.json").write_text(json.dumps(old), encoding="utf-8")
+            c = launch()
+            try:
+                self.assertTrue(c.muted)
+                c.local.append(("Stop", "a", "静音。"))
+                c.tick("none")
+                self.assertEqual(c.audio.generation, 0)
+                if old:
+                    self.assertFalse(c.meter_enabled)
+                    c.set_muted(False)
+            finally:
+                c.close()
+        c = launch()
+        try:
+            self.assertFalse(c.muted)
+        finally:
+            c.close()
+
+    def test_invalid_pcm_mutes_both_sources(self):
+        def reject(*args, **kwargs):
+            raise ValueError("invalid PCM")
+        self.audio.push = reject
+        c = self.c
+        c.local.append(("Stop", "a", "测试。"))
+        c.tick("codex")
+        self.assertTrue(c.audio_fault.wait(2))
+        self.link.send("Focus", active=True)
+        self.link.send("Stop", turn="b", text="第二条。")
+        self.assertEqual(c.tick("harness")["mouth"], 0)
+        self.assertTrue(c.muted)
+        self.assertEqual(self.audio.generation, 1)
+        self.assertTrue(json.loads(c.config.read_text("utf-8"))["muted"])
+
+    def test_native_error_mutes(self):
+        def fail():
+            raise RuntimeError("native player")
+        self.audio.pose = fail
+        self.c.preview()
+        self.assertEqual(self.c.tick("codex")["mouth"], 0)
+        self.assertTrue(self.c.muted)
+        self.assertIn("自检", self.c.status())
 
     def test_synthesis_failure_and_recovery(self):
         self.engine.fail = True

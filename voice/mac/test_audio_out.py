@@ -1,241 +1,187 @@
-"""Hardware-free tests for audio_out.py. No sounddevice import or audio I/O."""
-
-from pathlib import Path
+"""No device or player frameworks are used by these tests."""
+import io
 from types import SimpleNamespace
-import sys
-import threading
 import unittest
+from unittest.mock import Mock, patch
+import wave
 
 import numpy as np
-import soxr
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audio_out import AudioOut
-
-
-class SimDevice:
-    class PortAudioError(Exception):
-        pass
-
-    class CallbackStop(Exception):
-        pass
-
-    class CallbackAbort(Exception):
-        pass
-
-    def __init__(self, rate=40000, channels=2, advertised=None):
-        self.rate = rate
-        self.channels = channels
-        self.advertised = advertised or rate
-        self.now = 12.0
-        self.stream = None
-        self.opens = 0
-
-    def query_devices(self, *, kind):
-        assert kind == "output"
-        return {"max_output_channels": self.channels, "default_samplerate": self.advertised}
-
-    def OutputStream(self, *, samplerate, channels, dtype, latency, blocksize, callback):
-        assert dtype == "float32" and latency == "low" and blocksize == 0
-        if samplerate != self.rate or channels != self.channels:
-            raise self.PortAudioError()
-        self.opens += 1
-        self.stream = SimStream(self, callback)
-        return self.stream
-
-    def pump(self, frames=400, underflow=False):
-        stream = self.stream
-        assert not stream.stopped
-        out = np.full((frames, self.channels), np.nan, dtype=np.float32)
-        clock = self.now + 1000.0  # PortAudio and Python have different origins.
-        timing = SimpleNamespace(outputBufferDacTime=clock + stream.latency, currentTime=clock)
-        try:
-            stream.callback(out, frames, timing, SimpleNamespace(output_underflow=underflow))
-        except self.CallbackStop:
-            stream.stopped = True
-        self.now += frames / self.rate
-        assert np.isfinite(out).all()
-        if self.channels == 2:
-            np.testing.assert_array_equal(out[:, 0], out[:, 1])
-        return out[:, 0]
+from app import measure
+from audio_out import AudioOut, encode_sentence, prepare_sentence, native_player
 
 
-class SimStream:
-    latency = 0.02
-
-    def __init__(self, device, callback):
-        self.samplerate = device.rate
-        self.callback = callback
-        self.stopped = True
-        self.closed = False
-        self.aborts = 0
-
-    def start(self):
-        assert self.stopped and not self.closed
-        self.stopped = False
-
-    def abort(self):
-        self.aborts += 1
-        self.stopped = True
-
-    def close(self):
-        self.closed = True
+def tone(hz=250, count=8000, gain=.4):
+    return (gain*np.sin(np.arange(count)*2*np.pi*hz/40000)).astype(np.float32)
 
 
-def tone(hz, count):
-    return (0.19 * np.sin(np.arange(count) * (2 * np.pi * hz / 40000))).astype(np.float32)
+def wav_pcm(data):
+    with wave.open(io.BytesIO(data)) as fp:
+        assert fp.getnchannels() == 1 and fp.getsampwidth() == 2 and fp.getframerate() == 48000
+        return np.frombuffer(fp.readframes(fp.getnframes()), dtype="<i2").astype(float) / 32768
 
 
-class PlaybackTests(unittest.TestCase):
-    def make(self, **options):
-        device = SimDevice(**options)
-        out = AudioOut(_backend=device, _clock=lambda: device.now)
-        self.addCleanup(out.close)
-        return out, device
+class WaveTests(unittest.TestCase):
+    def test_malformed_refused(self):
+        for x in ([], [1], np.zeros(8000), np.full(8000, .2), np.ones((200, 2)),
+                  tone(gain=1.5), np.r_[tone(), -1, 1, tone()], np.r_[tone(), .8, tone()],
+                  np.tile(np.repeat([.94, -.94], 400), 3)):
+            with self.assertRaises(ValueError):
+                encode_sentence(x)
+        for bad in (np.nan, np.inf, -np.inf, 6., -1.1):
+            x = tone()
+            x[505] = bad
+            with self.assertRaises(ValueError):
+                encode_sentence(x)
 
-    def test_empty_and_invalid(self):
-        p, d = self.make()
-        self.assertTrue(p.pose()["done"])
-        p.begin()
-        self.assertFalse(p.pose()["done"])
-        self.assertEqual(p.pose()["firstMs"], -1)
+    def test_peak_cap_ramps_and_resampling(self):
+        for rate in (40000, 44100, 48000):
+            y = prepare_sentence(tone(gain=1.), rate)
+            self.assertEqual(len(y), rate // 5)
+            self.assertTrue(np.isfinite(y).all())
+            self.assertAlmostEqual(float(np.max(np.abs(y))), .32, delta=.002)
+            self.assertEqual((y[0], y[-1]), (0., 0.))
+        with patch("audio_out.soxr.resample", return_value=tone(gain=2.)):
+            self.assertAlmostEqual(float(np.abs(prepare_sentence(tone())).max()), .38, delta=1e-6)
+
+    def test_no_step_on_starvation_or_resumption(self):
+        # Abrupt edges at opposite peaks with arbitrary waits between buffers.
+        a = tone(200)
+        a = np.roll(a, 50)
+        for wait in (0, 1, 5000):
+            first = wav_pcm(encode_sentence(a)[1])
+            second = wav_pcm(encode_sentence(-a)[1])
+            joined = np.r_[first, np.zeros(wait), second]
+            self.assertEqual(len(first), 9600)
+            self.assertEqual((first[-1], second[0]), (0., 0.))
+            self.assertLess(np.max(np.abs(np.diff(joined))), .004)
+            np.testing.assert_array_equal(second, -first)
+
+    def test_benchmark_never_plays(self):
+        player = Mock()
+        player.duration.return_value = .2
+        player.isPlaying.return_value = False
+        decoder = Mock(return_value=player)
+        engine = SimpleNamespace(synth=lambda _, emit, cancel: emit(tone()))
+        self.assertIn('dBFS', measure(engine, "测试。", decoder=decoder))
+        decoder.assert_called_once()
+        player.prepareToPlay.assert_not_called()
+        player.play.assert_not_called()
+        engine.synth = lambda _, emit, cancel: [emit(tone()) for _ in range(2)]
         with self.assertRaises(ValueError):
-            p.push(np.empty((5, 2)))
-        with self.assertRaises(ValueError):
-            p.push([np.nan])
-        p.push([])
-        p.finish()
-        self.assertTrue(p.pose()["done"])
-        self.assertFalse(p.push([0.3]))
-        np.testing.assert_array_equal(d.pump(), 0)
+            measure(engine, "测试。", decoder=decoder)
 
-    def test_device_clock_mouth_question_and_tail(self):
-        p, d = self.make()
-        p.begin()
-        for _ in range(3):
-            d.pump()
-        p.push(tone(200, 4000))
-        p.push(tone(4100, 4000), question=True)
-        p.finish()
-        d.pump()
-        self.assertFalse(p.pose()["playing"])
-        self.assertEqual(p.pose()["firstMs"], 50)
-        for _ in range(5):
-            d.pump()
+    def test_bridge(self):
+        foundation, av = Mock(), Mock()
+        init = av.AVAudioPlayer.alloc().initWithData_error_
+        player = Mock()
+        init.return_value = (player, None)
+        with patch.dict("sys.modules", {"Foundation": foundation, "AVFoundation": av}):
+            self.assertIs(native_player(b"abcd"), player)
+            foundation.NSData.dataWithBytes_length_.assert_called_with(b"abcd", 4)
+            init.return_value = (None, object())
+            with self.assertRaises(RuntimeError):
+                native_player(b"bad")
+
+
+class OutputTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 10.
+        self.players = []
+
+        def decode(data):
+            player = Mock()
+            player.currentTime.return_value = .01
+            player.isPlaying.return_value = True
+            player.data = data
+            self.players.append(player)
+            return player
+
+        self.p = AudioOut(_clock=lambda: self.now, _player=decode)
+        self.addCleanup(self.p.close)
+        self.turn = self.p.begin()
+
+    def test_waiting_does_not_open_device(self):
+        self.assertFalse(self.p.pose()["done"])
+        self.assertEqual(self.players, [])
+        with self.assertRaises(ValueError):
+            self.p.push(np.full(1200, np.nan), generation=self.turn)
+        self.p.finish(generation=self.turn)
+        self.assertTrue(self.p.pose()["done"])
+        self.assertEqual(self.players, [])
+
+    def test_queue_and_playback_clock(self):
+        p, gen = self.p, self.turn
+        first = tone()
+        first[4200:] = 0
+        p.push(first, generation=gen)
+        first.fill(0)
+        self.now += .35
         frame = p.pose()
-        self.assertTrue(frame["playing"])
+        self.assertEqual(frame["firstMs"], 350)
+        self.assertGreater(frame["mouth"], .6)
+        self.assertLess(frame["form"], -.1)
         self.assertFalse(frame["question"])
-        self.assertGreater(frame["mouth"], 0.3)
-        self.assertLess(frame["form"], -0.1)
-        for _ in range(10):
-            d.pump()
-        frame = p.pose()
-        self.assertTrue(frame["question"])
-        self.assertGreater(frame["form"], 0.1)
-        for _ in range(4):
-            d.pump()
-        self.assertTrue(d.stream.stopped)
-        self.assertTrue(p.pose()["playing"])
+        self.assertGreater(np.abs(wav_pcm(self.players[0].data)).max(), .1)
+        self.now += 5  # Delayed UI timers do not advance the playback position.
+        self.assertGreater(p.pose()["mouth"], .6)
+        self.players[0].currentTime.return_value = .15
+        self.now += .15
+        self.assertLess(p.pose()["mouth"], .04)
+        self.players[0].isPlaying.return_value = False
+        self.assertFalse(p.pose()["playing"])
         self.assertFalse(p.pose()["done"])
-        d.now += 0.021
-        self.assertTrue(p.pose()["done"])
-        self.assertEqual(p.pose()["mouth"], 0.0)
-        self.assertEqual(p.pose()["underruns"], 0)
-
-    def test_rates_channels_and_contiguous_output(self):
-        for rate, channels in ((40000, 2), (48000, 2), (44100, 1)):
-            with self.subTest(rate=rate):
-                p, d = self.make(rate=rate, channels=channels, advertised=96000)
-                x = tone(577, 17853)
-                p.begin()
-                pieces = np.split(x.copy(), [23, 71, 1120, 7214, 8521, 14217])
-                for piece in pieces:
-                    p.push(piece)
-                    piece.fill(0)
-                p.finish()
-                samples = []
-                for _ in range(100):
-                    if d.stream.stopped:
-                        break
-                    samples.append(d.pump(373))
-                self.assertTrue(d.stream.stopped)
-                expected = x if rate == 40000 else soxr.resample(x, 40000, rate, quality="HQ")
-                actual = np.concatenate(samples)
-                np.testing.assert_allclose(actual[:len(expected)], expected, atol=2e-6)
-                np.testing.assert_array_equal(actual[len(expected):], 0)
-                self.assertEqual(p.pose()["underruns"], 0)
-                self.assertEqual(d.opens, 1)
-
-    def test_resampling_does_not_shift_question(self):
-        p, d = self.make(rate=44100)
-        p.begin()
-        p.push(tone(300, 4000))
-        p.push(tone(300, 4000), question=True)
-        p.finish()
-        for _ in range(11):
-            d.pump(441)
-        self.assertFalse(p.pose()["question"])
-        for _ in range(2):
-            d.pump(441)
+        self.assertEqual(p.pose()["mouth"], 0)
+        p.push(tone(4000), question=True, generation=gen)
+        p.finish(generation=gen)
+        self.assertFalse(p.push(tone(), generation=gen))
         self.assertTrue(p.pose()["question"])
-
-    def test_late_producer_and_underflow(self):
-        p, d = self.make()
-        p.begin()
-        p.push(tone(220, 400))
-        d.pump()
-        for _ in range(6):
-            np.testing.assert_array_equal(d.pump(), 0)
-        self.assertFalse(p.pose()["playing"])
-        self.assertFalse(p.pose()["done"])
-        p.push(tone(220, 800))
-        d.pump(underflow=True)
-        self.assertEqual(p.pose()["underruns"], 1)
-        p.finish()
-        d.pump()
-        d.now += 1
+        self.assertGreater(p.pose()["form"], .1)
+        self.assertEqual(len(self.players), 2)
+        for player in self.players:
+            player.play.assert_called_once()
+        self.players[1].isPlaying.return_value = False
         self.assertTrue(p.pose()["done"])
-        self.assertEqual(p.pose()["underruns"], 1)
+        self.assertEqual(p.pose()["firstMs"], 350)
 
-    def test_cancel_and_stale_generation(self):
-        p, d = self.make()
-        old = p.begin()
-        p.push(tone(250, 7000), question=True, generation=old)
-        d.pump()
-        ready = threading.Event()
-        outcomes = []
-
-        def delayed():
-            ready.wait(2)
-            outcomes.append(p.push(tone(100, 4096), generation=old))
-            outcomes.append(p.finish(generation=old))
-            p.stop(generation=old)
-
-        worker = threading.Thread(target=delayed)
-        worker.start()
-        new = p.begin()
-        ready.set()
-        worker.join(3)
-        self.assertEqual(outcomes, [False, False])
-        self.assertEqual(d.stream.aborts, 1)
-        self.assertEqual(d.opens, 1)
-        self.assertTrue(p.push(np.zeros(3200, dtype=np.float32), generation=new))
-        np.testing.assert_array_equal(d.pump(), 0)
-        p.stop()
-        self.assertTrue(p.pose()["done"])
+    @patch("audio_out.time.sleep")
+    def test_preemption_discards_unplayed_buffers(self, sleep):
+        p = self.p
+        for _ in range(2):
+            p.push(tone(), generation=self.turn)
+        p.pose()
+        second = p.begin()
+        self.players[0].setVolume_fadeDuration_.assert_called_once_with(0., .012)
+        sleep.assert_called_once()
+        self.players[0].stop.assert_called_once()
+        self.assertFalse(p.push(tone(), generation=self.turn))
+        self.assertFalse(p.finish(generation=self.turn))
         self.assertFalse(p.pose()["playing"])
-        self.assertFalse(p.push([0]))
+        self.assertEqual(len(self.players), 1)
+        self.assertTrue(p.push(tone(), generation=second))
         p.close()
-        self.assertTrue(d.stream.closed)
+        self.assertTrue(p.pose()["done"])
+        self.assertEqual(len(self.players), 1)
         with self.assertRaises(RuntimeError):
             p.begin()
 
-    def test_no_device(self):
-        p, d = self.make(channels=0)
-        with self.assertRaisesRegex(RuntimeError, "output device"):
-            p.begin()
+    def test_cancel_during_encoding(self):
+        with patch("audio_out.encode_sentence", side_effect=lambda x: (self.p.stop(), b"")):
+            self.assertFalse(self.p.push(tone(), generation=self.turn))
+        self.assertTrue(self.p.pose()["done"])
+        self.assertFalse(self.players)
+
+    def test_no_fallback_on_native_failure(self):
+        player = Mock()
+        player.prepareToPlay.return_value = False
+        player.isPlaying.return_value = False
+        p = AudioOut(_player=lambda _: player)
+        p.push(tone(), generation=p.begin())
+        with self.assertRaises(RuntimeError):
+            p.pose()
+        p.stop()
+        player.play.assert_not_called()
         self.assertTrue(p.pose()["done"])
-        self.assertEqual(d.opens, 0)
 
 
 if __name__ == "__main__":

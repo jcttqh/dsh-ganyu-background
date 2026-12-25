@@ -11,6 +11,7 @@ from sources import Harness, LocalEvents, Tail, private_home
 from voice_common import mood, sentences
 
 PREVIEW = "你好呀，我是甘雨。今天的工作，也让我来帮忙吧。"
+AUDIO_VERSION = "native-phrase-v1"
 
 
 def backend_for(device):
@@ -31,7 +32,9 @@ class Controller:
                 prefs = {}
         except (OSError, ValueError):
             prefs = {}
-        self.muted = prefs.get("muted") is True
+        # Never inherit automatic playback from a previous audio pipeline.
+        self.muted = prefs.get("audio_version") != AUDIO_VERSION or prefs.get("muted") is not False
+        self.audio_fault = threading.Event()
         self.meter_enabled = prefs.get("meter") is not False
         self.session = None
         self.tail = None
@@ -54,7 +57,7 @@ class Controller:
         self.ticket = 0
         self.closed = self.ready = self.failed = False
         self.backend = device
-        self.played = self.first = self.underruns = 0
+        self.played = self.first = 0
         self.last_measure = self.next_pose = 0
         self.stats = {}
         self.process = None
@@ -66,7 +69,8 @@ class Controller:
         self.worker.start()
 
     def _save(self):
-        data = dict(muted=self.muted, meter=self.meter_enabled, session=self.session)
+        data = dict(muted=self.muted, meter=self.meter_enabled, session=self.session,
+                    audio_version=AUDIO_VERSION)
         try:
             temp = self.config.with_suffix(".tmp")
             temp.write_text(json.dumps(data), encoding="utf-8")
@@ -123,19 +127,26 @@ class Controller:
                     # after the synthesis loop has moved to a different turn.
                     def emit(samples, cancelled=cancelled, generation=generation, question=question):
                         if not cancelled():
-                            self.audio.push(samples, question=question, generation=generation)
+                            try:
+                                self.audio.push(samples, question=question, generation=generation)
+                            except Exception:
+                                if not cancelled():
+                                    self.audio_fault.set()
+                                raise
                     engine.synth(phrase, emit, cancelled)
             except Exception as exc:
                 if not cancelled():
+                    if isinstance(exc, ValueError):
+                        # Includes invalid PCM rejected upstream of the output queue.
+                        self.audio_fault.set()
                     self._error("合成失败 · " + type(exc).__name__)
             finally:
                 if not cancelled():
                     try:
                         self.audio.finish(generation=generation)
-                    except Exception as exc:
+                    except Exception:
                         if not cancelled():
-                            self._error("播放收尾失败 · " + type(exc).__name__)
-                            self.audio.stop(generation=generation)
+                            self.audio_fault.set()
 
     def _mode(self, value):
         if self.mode != value:
@@ -178,6 +189,11 @@ class Controller:
     def set_meter(self, value):
         self.meter_enabled = bool(value)
         self._save()
+
+    def _silence_fault(self):
+        self.audio_fault.clear()
+        self.set_muted(True)
+        self._error("音频异常，已静音 · 请退出甘雨并运行自检")
 
     def preview(self):
         self._play(sentences(PREVIEW), ("preview", "preview"))
@@ -258,6 +274,8 @@ class Controller:
 
     def tick(self, owner):
         now = time.monotonic()
+        if self.audio_fault.is_set():
+            self._silence_fault()
         focus, incoming = self.local.take(self.link)
         if focus != self.harness_epoch:
             self._unbind("harness")
@@ -277,9 +295,12 @@ class Controller:
                 del self.active[source]
                 if not self.reading:
                     self._rest()
-        pose = self.audio.pose()
+        try:
+            pose = self.audio.pose()
+        except Exception:
+            self._silence_fault()
+            pose = {}
         if self.reading:
-            self.underruns = pose["underruns"]
             if pose["firstMs"] >= 0 and not self.began:
                 self.played += 1
                 self.first = pose["firstMs"]
@@ -324,8 +345,7 @@ class Controller:
         else:
             where = "待机"
         timing = f" · 首音 {self.first} ms" if self.first else ""
-        gaps = f" · 断流 {self.underruns}" if self.underruns else ""
-        return f"{where} · {self.backend}{timing}{gaps}"
+        return f"{where} · {self.backend}{timing}"
 
     def close(self):
         if self.closed:

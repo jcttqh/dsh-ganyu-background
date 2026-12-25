@@ -1,11 +1,11 @@
 """Offline Qwen3-TTS + RVC for Apple Silicon, with a CPU-only path.
 
 The caller owns text segmentation, preheating and playback. Each synth call
-publishes only converted mono 40 kHz float32 blocks, in playback order.
+publishes one converted mono 40 kHz float32 phrase unless cancelled.
 """
 from __future__ import annotations
 
-from concurrent.futures import wait
+from contextlib import ExitStack
 import hashlib
 import os
 import sys
@@ -119,65 +119,36 @@ class TorchBackend:
 
     def synth(self, text, emit, cancelled):
         """Emit one utterance synchronously. Cancellation leaves no pending callbacks."""
-        from stream_voice import Utterance
-
         if cancelled():
             return
+        from stream_voice import Utterance
 
-        class LiveUtterance(Utterance):
-            def convert(self, data, final):
-                if not cancelled():
-                    return super().convert(data, final)
-
-        def publish(audio):
-            if not cancelled():
-                emit(np.ascontiguousarray(audio, dtype=np.float32))
+        def check_cancel(*_):
+            if cancelled():
+                raise _Cancelled
 
         with self._lock, self._torch.inference_mode():
             if cancelled():
                 return
+            start = time.perf_counter()
             statement = spoken(text)
             self._torch.manual_seed(SEED)
-            phrase = LiveUtterance(self.pipeline, mood(statement), publish,
-                                   time.perf_counter(), SEED)
-
-            def check_cancel(module, args):
-                if cancelled():
-                    raise _Cancelled
-
-            def collect(module, args, output):
-                # Check every codec frame, including prefill, independently of
-                # the intermittent decode schedule and its error fallback.
-                check_cancel(module, args)
-                if phrase.jobs:
-                    job = phrase.jobs[-1]
-                    if job.done():
-                        job.result()
-                    elif len(phrase.codes) + 1 >= phrase.next:
-                        # Preserve every codec ID, but defer decoding the next
-                        # prefix until the single RVC worker catches up.
-                        phrase.next = len(phrase.codes) + 2
-                phrase.collect(module, args, output)
-
             talker = self.model.model.talker
-            hook = talker.register_forward_hook(collect)
-            interrupt = talker.code_predictor.register_forward_pre_hook(check_cancel)
-            try:
-                waves, sr = self.anchor.generate(statement)
-                if not cancelled():
-                    last = phrase.finish(waves[0], sr)
-                    if last is not None:
-                        publish(last)
-            except _Cancelled:
-                pass
-            finally:
-                hook.remove()
-                interrupt.remove()
-                # No worker from a retired utterance may publish into a new
-                # one or consume that utterance's private RVC random stream.
-                for job in phrase.jobs:
-                    job.cancel()
-                wait(phrase.jobs)
+            # Keep cancellation responsive during generation. The locked
+            # speaker decodes and trims the complete reference once.
+            with ExitStack() as hooks:
+                hooks.callback(talker.register_forward_hook(check_cancel).remove)
+                hooks.callback(talker.code_predictor.register_forward_pre_hook(check_cancel).remove)
+                try:
+                    waves, sr = self.anchor.generate(statement)
+                except _Cancelled:
+                    return
+            if cancelled():
+                return
+            phrase = Utterance(self.pipeline, mood(statement), lambda _: None, start, SEED)
+            audio = phrase.finish(waves[0], sr)
+            if not cancelled():
+                emit(np.ascontiguousarray(audio, dtype=np.float32))
 
     def close(self):
         with self._lock:

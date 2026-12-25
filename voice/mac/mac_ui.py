@@ -351,6 +351,10 @@ class _Menu:
             self.location = ("背景由 Harness 显示" if owner == "harness" else
                              "Codex 悬浮层已隐藏" if not self.enabled else "等待切回 Codex")
         frame = self.controller.tick(owner)
+        if self.muted != self.controller.muted:
+            self.muted = self.controller.muted
+            self.preview_until = self.message_until = 0
+            self._checks()
         if self.preview_until:
             if now > self.preview_until:
                 self.preview_until = 0

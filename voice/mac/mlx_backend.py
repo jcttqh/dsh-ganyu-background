@@ -65,26 +65,45 @@ class _LockedICL:
                                                self.config.talker_config.codec_eos_token_id]
         return self.base._sample_token(logits, **options)
 
-    def chunks(self, text, cancelled):
+    def generate(self, text, cancelled):
+        """Return one decoded 24 kHz phrase with the reference already removed."""
+        if cancelled():
+            raise _Cancelled()
         self.cancelled = cancelled
-        self.mx.random.seed(SEED)
-        gen = type(self.base)._generate_icl(
-            self, text=text, ref_audio=self.key_audio, ref_text=self.text,
-            language="chinese", temperature=.78, top_k=45, top_p=.96, repetition_penalty=1.06,
-            max_tokens=min(495, max(65, 6 * len(text) + 42)), stream=True,
-            streaming_interval=.32, streaming_context_size=25, verbose=False)
+        limit = min(495, max(65, 6 * len(text) + 42))
+        audio = gen = None
         try:
+            self.mx.random.seed(SEED)
+            gen = type(self.base)._generate_icl(
+                self, text=text, ref_audio=self.key_audio, ref_text=self.text,
+                language="chinese", temperature=.78, top_k=45, top_p=.96, repetition_penalty=1.06,
+                max_tokens=limit, stream=False, verbose=False)
             for result in gen:
                 if cancelled():
                     raise _Cancelled()
+                if audio is not None:
+                    raise ValueError("Unexpected extra Qwen audio")
                 if result.sample_rate != 24000:
                     raise ValueError("Invalid guide rate")
-                if result.samples:
-                    yield np.array(result.audio.astype(self.mx.float32), dtype=np.float32, copy=True).reshape(-1)
+                if not 2 <= result.token_count <= limit:
+                    raise ValueError("Invalid guide token count")
+                # mlx-audio 0.6.13 trims the ICL prefix proportionally. Its
+                # integer truncation can leave one extra sample at the front.
+                expected = result.token_count * 1920
+                if (result.samples not in (expected, expected + 1)
+                        or result.audio.shape != (result.samples,)):
+                    raise ValueError("Invalid guide length after reference trim")
+                audio = np.array(result.audio[-expected:].astype(self.mx.float32),
+                                 dtype=np.float32, copy=True)
+                if not np.isfinite(audio).all():
+                    raise ValueError("Non-finite guide audio")
+            if audio is None:
+                raise ValueError("Qwen produced no audio")
+            return audio
         finally:
-            gen.close()
-            self.speech_tokenizer.decoder.reset_streaming_state()
             self.cancelled = lambda: False
+            if gen is not None:
+                gen.close()
 
 
 def reference(path):
@@ -102,9 +121,9 @@ def reference(path):
     return np.ascontiguousarray(codes.T[None, :, :]), voice[None, :], text
 
 
-def load_streaming_model(loader, model_class, path):
+def load_icl_model(loader, model_class, path):
     # mlx-audio 0.6.13 compiles the decoder's __call__ after attaching the
-    # speech tokenizer. Streaming needs the original module and its KV state.
+    # speech tokenizer. Full ICL decoding calls the module's chunked_decode.
     # Only the single startup thread loads a model. Leave mx.compile alone.
     original = model_class.load_speech_tokenizer
     raw = []
@@ -119,9 +138,8 @@ def load_streaming_model(loader, model_class, path):
     finally:
         model_class.load_speech_tokenizer = original
     if (model.tokenizer is None or model.speech_tokenizer is None or model.speaker_encoder is None
-            or len(raw) != 1 or not callable(getattr(raw[0], "streaming_step", None))
-            or not callable(getattr(raw[0], "reset_streaming_state", None))):
-        raise RuntimeError("MLX requires the complete Base model and streaming decoder")
+            or len(raw) != 1 or not callable(getattr(raw[0], "chunked_decode", None))):
+        raise RuntimeError("MLX requires the complete Base model and audio decoder")
     model.speech_tokenizer.decoder = raw[0]
     return model
 
@@ -147,7 +165,7 @@ class MLXBackend:
         from hifi import Converter
         from stream_voice import Pipeline
         codes, voice, text = reference(ROOT / "hq" / "voice_lock.safetensors")
-        model = load_streaming_model(load_model, Model, MODEL)
+        model = load_icl_model(load_model, Model, MODEL)
         self.guide = _LockedICL(model, mx, mx.array(codes), mx.array(voice), text)
         # The shared converter does not call a torch talker for MLX PCM input.
         self.model = SimpleNamespace(model=None)
@@ -162,43 +180,15 @@ class MLXBackend:
         from stream_voice import Utterance
         start = time.perf_counter()
         phrase = spoken(text)
-        job = Utterance(self.pipeline, mood(phrase),
-                        lambda samples: None if cancelled() else emit(samples), start, SEED)
-        pieces = []
-        frames, next_cut = 0, 12
-        chunks = self.guide.chunks(phrase, cancelled)
-
-        def retire_queued():
-            # One worker, at most one waiting prefix. The final conversion
-            # or a newer prefix covers all samples in an unstarted job.
-            if job.jobs and job.jobs[-1].cancel():
-                job.jobs.pop()
-
         try:
-            for audio in chunks:
-                pieces.append(audio)
-                frames += len(audio) / 1920
-                if frames < next_cut:
-                    continue
-                while job.jobs and job.jobs[0].done():
-                    job.jobs.pop(0).result()
-                if len(job.jobs) >= 2:
-                    retire_queued()
-                prefix = np.concatenate(pieces)
-                job.jobs.append(self.pipeline.worker.submit(job.convert, prefix, False))
-                # Submit before the current block finishes to avoid waiting
-                # another MLX decoder interval while the CPU worker is idle.
-                next_cut = frames + (8 if frames == 12 else 12)
-            retire_queued()
-            if not cancelled():
-                if not pieces:
-                    raise ValueError("Qwen produced no audio")
-                last = job.finish(np.concatenate(pieces), 24000)
-                if not cancelled():
-                    emit(last)
+            guide = self.guide.generate(phrase, cancelled)
         except _Cancelled:
-            pass
-        finally:
-            chunks.close()
-            retire_queued()
-            job.drain()
+            return
+        if cancelled():
+            return
+        # One pitch estimate and RVC pass per phrase. Never publish a prefix
+        # that depends on the next chunk arriving before the device runs dry.
+        job = Utterance(self.pipeline, mood(phrase), lambda _: None, start, SEED)
+        audio = job.finish(guide, 24000)
+        if not cancelled():
+            emit(np.ascontiguousarray(audio, dtype=np.float32))

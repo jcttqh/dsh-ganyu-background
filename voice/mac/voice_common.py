@@ -58,10 +58,15 @@ def sentences(markdown):
     text = ''.join(chunks)[:640]
     output = []
     while text:
-        # A concise first phrase reduces prefill latency without chopping names.
+        # The player waits for a complete phrase. Prefer an early natural pause
+        # without forcing a cut inside an unpunctuated name or number.
         size = 29 if not output else 36
         n = min(size, len(text))
-        if len(text) > size:
+        pause = None if output or len(text) <= 15 else re.search(
+            r"[。！？!?；;，]|,(?!\d)", text[5:])
+        if pause and pause.end() <= 13 and len(text) - (5 + pause.end()) >= 5:
+            n = 5 + pause.end()
+        elif len(text) > size:
             for punctuation in ('。！？!?；;', '，,、：: '):
                 cuts = [i+1 for i, ch in enumerate(text[:size]) if ch in punctuation and i >= 8]
                 if cuts:

@@ -35,7 +35,10 @@ pydantic==2.14.4
 pydantic-core==2.50.5
 pygments==2.21.1
 pyobjc-core==13.1
+pyobjc-framework-avfoundation==13.1
 pyobjc-framework-cocoa==13.1
+pyobjc-framework-coreaudio==13.1
+pyobjc-framework-coremedia==13.1
 pyobjc-framework-quartz==13.1
 pyobjc-framework-webkit==13.1
 pyyaml==6.0.5
