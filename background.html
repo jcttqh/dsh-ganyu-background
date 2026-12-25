@@ -5896,22 +5896,45 @@ void main() {
 </script>
 <script data-dsh-ganyu-boot>
 (function () {
+  var ready = false;
+  var reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  var demoBtn = document.getElementById("demo");
+  var canvas = document.querySelector("#viewport canvas");
+  var lastPointer = 0;
+  var IDLE_RESTART = 15000;
+
+  function demoOn() {
+    return !!(demoBtn && demoBtn.getAttribute("aria-pressed") === "true");
+  }
+
+  // The host forwards pointer positions (one per animation frame). Stop the
+  // showcase and let the page's own pointer-follow handler turn the head.
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (!ready || !data || data.type !== "dsh-ganyu-pointer") return;
+    lastPointer = performance.now();
+    if (demoOn()) demoBtn.click();
+    if (!canvas) return;
+    try {
+      canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: data.x, clientY: data.y, bubbles: true }));
+    } catch (e) {}
+  });
+
   var tries = 0;
   var timer = setInterval(function () {
     tries += 1;
     var loading = document.getElementById("loading");
-    var canvas = document.querySelector("#viewport canvas");
     if (loading && loading.hidden === true && canvas) {
       clearInterval(timer);
       var clearBtn = document.querySelector(".bg[data-bg=clear]");
       if (clearBtn) clearBtn.click();
       var cleanBtn = document.getElementById("clean");
       if (cleanBtn) cleanBtn.click();
-      var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (!reduce) {
-        var demo = document.getElementById("demo");
-        if (demo) demo.click();
-      }
+      ready = true;
+      if (!reduce && demoBtn) demoBtn.click();
+      setInterval(function () {
+        if (!reduce && demoBtn && !demoOn() && performance.now() - lastPointer > IDLE_RESTART) demoBtn.click();
+      }, 1000);
     } else if (tries > 1200) {
       clearInterval(timer);
     }

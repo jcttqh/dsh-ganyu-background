@@ -15,6 +15,7 @@
 
 - 源文件：`ganyu-vtuber\甘雨-五官联动版\试穿.html`（来自用户 ZIP）。
 - `ganyu-vtuber\build-ganyu-background.mjs` 生成 `background.html`：保留原页的 VRM/渲染脚本，去掉未使用的摄像头面捕（MediaPipe）大块数据以减小体积，并注入启动脚本——等模型加载完后点「透明」背景、进「纯净模式」、点「一键演示」。
+- **鼠标跟随**：宿主监听窗口的 `pointermove`（按动画帧节流），把坐标 `postMessage` 给 iframe；iframe 收到后先停掉「一键演示」，再把坐标作为 `pointermove` 事件派发给页面画布，触发原页自己的转头 / 视线跟随。鼠标静止 15 秒后会重新开始演示循环，再动鼠标又立刻停下跟随。
 - 只在主对话正文区渲染（不渲染到子代理侧栏等内嵌会话），避免重复创建 WebGL 场景。
 - 原极光演示保留在 `background-aurora.html`。
 
@@ -38,7 +39,7 @@
 - `background.html` 运行在 `srcdoc` 页面里，没有可用的相对地址：本地图片请用 `data:` URL 内联（`file://` 会被拦截），远程 https 资源受页面安全策略约束。
 - 该图层会给对话正文区建立独立的层叠上下文（为了把背景压在正文之下）。极少数未 portal 到页面顶层的浮层可能因此被 AppFrame 的悬浮层盖住；目前内置的菜单/弹层都已 portal，实测正常。
 - 背景使用 `sandbox="allow-scripts"` 的 iframe 且 `tabIndex=-1`，不会进入 Tab 焦点顺序。
-- `prefers-reduced-motion: reduce` 时启动脚本不会点「一键演示」，角色只保留页面自身的待机（眨眼/呼吸也会按原页逻辑关闭）。换成你自己的动画时也建议尊重该设置。
+- `prefers-reduced-motion: reduce` 时不转发指针、不自动点「一键演示」，角色只保留页面自身的待机（眨眼/呼吸也会按原页逻辑关闭）。换成你自己的动画时也建议尊重该设置。
 - 当前内置的是「甘雨 · 五官联动版 2.8」试穿页动画；原极光演示在 `background-aurora.html`。
 
 ## 在另一台电脑安装（GitHub 私有仓库）

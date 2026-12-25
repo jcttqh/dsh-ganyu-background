@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
     function AnimatedBackground({ children }) {
       const [showArtwork, setShowArtwork] = React.useState(false)
       const layerRef = React.useRef(null)
+      const frameRef = React.useRef(null)
       React.useEffect(() => {
         const layer = layerRef.current
         if (!layer) return
@@ -47,6 +48,38 @@ window.__ModuleLoader__.load({
         // One WebGL artwork for the main conversation; embedded chat occurrences stay plain.
         setShowArtwork(variant === null || variant === 'main')
       }, [])
+
+      React.useEffect(() => {
+        if (!showArtwork) return
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+        // Forward the pointer into the sandboxed artwork document (one message per frame).
+        // The artwork stops its demo loop on the first message and turns its head toward it.
+        let raf = 0
+        let latest = null
+        const flush = () => {
+          raf = 0
+          const frame = frameRef.current
+          const point = latest
+          latest = null
+          if (!frame || !frame.contentWindow || !point) return
+          const rect = frame.getBoundingClientRect()
+          frame.contentWindow.postMessage({
+            type: 'dsh-ganyu-pointer',
+            x: point.x - rect.left,
+            y: point.y - rect.top,
+          }, '*')
+        }
+        const onPointerMove = (event) => {
+          latest = { x: event.clientX, y: event.clientY }
+          if (!raf) raf = requestAnimationFrame(flush)
+        }
+        window.addEventListener('pointermove', onPointerMove, { passive: true })
+        return () => {
+          window.removeEventListener('pointermove', onPointerMove)
+          if (raf) cancelAnimationFrame(raf)
+        }
+      }, [showArtwork])
+
       return h('div', { style: { display: 'contents' } },
         h('style', { 'data-dsh-animated-background-style': '' }, LAYER_STYLE),
         h('div', {
@@ -59,6 +92,7 @@ window.__ModuleLoader__.load({
           },
         },
           showArtwork && h('iframe', {
+            ref: frameRef,
             title: 'Animated background',
             srcDoc: SRCDOC,
             sandbox: 'allow-scripts',
