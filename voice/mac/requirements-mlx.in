@@ -1,0 +1,2 @@
+-r requirements-common.in
+mlx-audio==0.6.13

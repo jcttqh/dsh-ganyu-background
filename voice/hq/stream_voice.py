@@ -4,6 +4,7 @@ One utterance, one prompt and sampling sequence. The language model never
 sees punctuation invented solely for the purposes of audio packetization.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import time
 import numpy as np
 import torch
@@ -22,9 +23,12 @@ class Pipeline:
         self.anchor = engine.anchor
         self.worker = ThreadPoolExecutor(1, thread_name_prefix='voice')
         self.pitch = ThreadPoolExecutor(1, thread_name_prefix='pitch')
-        self.stream = torch.cuda.Stream()
-        self.stream.wait_stream(torch.cuda.current_stream())
-        self.rng = torch.Generator(device='cuda:0')
+        device = torch.device(getattr(engine, 'rvc_device', 'cuda:0'))
+        self.stream = None
+        if device.type == 'cuda':
+            self.stream = torch.cuda.Stream(device=device)
+            self.stream.wait_stream(torch.cuda.current_stream(device))
+        self.rng = torch.Generator(device=device)
         net = self.cv.net._model
         net.enc_p.noise_generator = net.dec.noise_generator = self.rng
 
@@ -96,7 +100,7 @@ class Utterance:
 
     @torch.inference_mode()
     def convert(self, data, final):
-        with torch.cuda.stream(self.pipe.stream):
+        with (torch.cuda.stream(self.pipe.stream) if self.pipe.stream is not None else nullcontext()):
             return self._convert(data, final)
 
     def _convert(self, data, final):

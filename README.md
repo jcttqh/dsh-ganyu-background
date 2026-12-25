@@ -5,7 +5,9 @@
 
 ## 甘雨朗读
 
-[共享语音源码、音色与恢复步骤](./voice/README.md)　·　[MacBook M2 Pro 兼容性](./voice/MAC.md)　·　[离线试听页](./voice/试听/05-甘雨联动试听.html)
+[Windows 本地语音](./voice/README.md)　·　[Mac 安装和自检](./voice/mac/README.md)　·　[离线试听页](./voice/试听/05-甘雨联动试听.html)
+
+**Apple 芯片 Mac**　解压整个仓库，打开根目录的「启动甘雨-Mac.command」。首次自动准备环境和模型，之后在菜单栏选择「甘雨」。Codex 需要选择一个本地会话文件。Harness 需要加载本仓库版本的背景插件，通过当前用户的 Unix 套接字与菜单栏程序共享语音。下文的托盘和命名管道说明适用于 Windows。
 
 通过环境变量 `GANYU_CHAT_HOME` 可指定助手目录。原电脑默认使用 `E:\CodeX Project\Ganyu-Chat\Ganyu.exe`。Codex 使用悬浮角色，Harness 使用本插件的背景。激活主会话后，只朗读前台新完成的最终回复。切到其他窗口、换主会话或提交新问题会打断声音。鼠标仍可控制视线。语音播放时，表情、口型、点头和问句歪头跟随播放进度。托盘中的静音、音质和开销面板开关对两边生效。
 

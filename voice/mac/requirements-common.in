@@ -1,0 +1,11 @@
+torch==2.11.0
+onnxruntime>=1.21
+safetensors>=0.5
+numpy==2.3.5
+scipy>=1.16,<1.18
+soxr==1.2.0
+sounddevice>=0.5.3,<0.6
+pyobjc-framework-Cocoa
+pyobjc-framework-Quartz
+pyobjc-framework-WebKit
+psutil

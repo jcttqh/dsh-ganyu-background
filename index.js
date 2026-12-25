@@ -2,12 +2,16 @@
  * same-origin /api routes. Only one visible client owns the shared voice.
  */
 import net from 'node:net'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 
 export const inject = ['connection']
 
-const pipeName = '\\\\.\\pipe\\GanyuVoice-Harness-v1'
+const pipeName = process.platform === 'darwin'
+  ? join(homedir(), '.ganyu', 'voice.sock')
+  : '\\\\.\\pipe\\GanyuVoice-Harness-v1'
 const clientPattern = /^[A-Za-z0-9_.:-]{1,128}$/
 const encoder = new TextEncoder()
 const noStore = { 'cache-control': 'no-store' }
@@ -42,7 +46,7 @@ export function apply(ctx) {
   function launchIfEnabled() {
     // The desktop tray owns opt-out. Never accept paths, commands or flags from a client.
     const cwd = process.env.GANYU_CHAT_HOME || 'E:/CodeX Project/Ganyu-Chat'
-    if (launched || !owner || stopped || !existsSync(cwd+'/enabled.flag') || !existsSync(cwd+'/Ganyu.exe')) return
+    if (process.platform !== 'win32' || launched || !owner || stopped || !existsSync(cwd+'/enabled.flag') || !existsSync(cwd+'/Ganyu.exe')) return
     launched = true
     try {
       const child = spawn(cwd+'/Ganyu.exe', [], { cwd, windowsHide:true, detached:true, stdio:'ignore' })
@@ -88,7 +92,7 @@ export function apply(ctx) {
   }
 
   function connect() {
-    if (stopped || !clients.size || socket || timer || process.platform !== 'win32') return
+    if (stopped || !clients.size || socket || timer || !['win32','darwin'].includes(process.platform)) return
     let s
     try { s = net.createConnection(pipeName) } catch { retry(); return }
     socket = s

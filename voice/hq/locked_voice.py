@@ -38,7 +38,7 @@ class Speaker:
                 codes.min()<0 or codes.max()>=2048 or not 1 <= len(transcript) <= 160):
             raise ValueError('Invalid local voice reference')
         self.codes = codes.to(model.model.device)
-        self.prompt = [VoiceClonePromptItem(self.codes,embedding.to(model.model.device),
+        self.prompt = [VoiceClonePromptItem(self.codes,embedding.to(dtype=model.model.dtype).to(model.model.device),
                                             False,True,transcript)]
         self.pitch_lock = True
 

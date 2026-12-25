@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import net from 'node:net'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const source = await readFile(new URL('../../index.js', import.meta.url), 'utf8')
@@ -36,7 +38,7 @@ const original = net.createConnection
 const realInterval = globalThis.setInterval
 let heartbeat
 net.createConnection = name => {
-  assert.equal(name, String.raw`\\.\pipe\GanyuVoice-Harness-v1`)
+  assert.equal(name, process.platform === 'darwin' ? join(homedir(), '.ganyu', 'voice.sock') : String.raw`\\.\pipe\GanyuVoice-Harness-v1`)
   const p = new Pipe()
   pipes.push(p)
   return p
