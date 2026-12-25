@@ -5,6 +5,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def render_reply(engine, parts, emit, cancelled):
+    """One complete, converted waveform per phrase, always in reading order."""
+    if len(parts) > 1 and hasattr(engine, "synth_many"):
+        return engine.synth_many(parts, emit, cancelled)
+    for text in parts:
+        if cancelled():
+            break
+        engine.synth(text, lambda pcm, text=text: emit(text, pcm), cancelled)
+
+
 def mood(text):
     if re.search('出错|失败|抱歉|没有成功|不能|无法|异常|注意|很遗憾|风险|损坏|离线|警告|错误|有问题', text):
         return 'focused'
@@ -58,23 +68,37 @@ def sentences(markdown):
     text = ''.join(chunks)[:640]
     output = []
     while text:
-        # The player waits for a complete phrase. Prefer an early natural pause
-        # without forcing a cut inside an unpunctuated name or number.
-        size = 29 if not output else 36
-        n = min(size, len(text))
-        pause = None if output or len(text) <= 15 else re.search(
-            r"[。！？!?；;，]|,(?!\d)", text[5:])
-        if pause and pause.end() <= 13 and len(text) - (5 + pause.end()) >= 5:
-            n = 5 + pause.end()
-        elif len(text) > size:
-            for punctuation in ('。！？!?；;', '，,、：: '):
-                cuts = [i+1 for i, ch in enumerate(text[:size]) if ch in punctuation and i >= 8]
-                if cuts:
-                    n = cuts[-1]
+        # A six-character lead-in used to be followed by up to 36 characters.
+        # Aim for a similar speaking time on consecutive phrases, growing
+        # gradually. Only use existing pauses unless the text is too long.
+        target = min(18, max(10, len(output[-1]) + 2)) if output else 12
+        limit = 29 if not output else 36
+        n = min(len(text), limit)
+        if len(text) > max(15, target + 4):
+            cuts = []
+            for mark in re.finditer(r'(?:[。！？!?；;，、：…]+|,(?!\d)|[.:](?=\s))[”’」』）]*', text):
+                end = mark.end()
+                if end > limit:
                     break
-            if text[n-1].isascii() and text[n-1].isalnum():
-                while n < min(64, len(text)) and text[n].isascii() and text[n].isalnum():
-                    n += 1
+                if end >= 6 and len(text) - end >= 5:
+                    # Prefer sentence endings when two options are close.
+                    cost = abs(end - target) + (mark[0][0] in '，,、：:')
+                    cuts.append((cost, end))
+            if cuts:
+                n = min(cuts)[1]
+            elif limit < len(text) < limit + 6:
+                # Do not orphan the last few unpunctuated syllables.
+                n = len(text)
+            elif len(text) > limit:
+                # Keep dates, decimal numbers, identifiers and names intact.
+                spaces = [m.start() for m in re.finditer(r'\s+', text[:limit]) if m.start() >= 8]
+                if spaces:
+                    n = min(spaces, key=lambda i: abs(i - target))
+                else:
+                    for match in re.finditer(r'[a-zA-Z0-9_]+(?:[.,:/+-][a-zA-Z0-9_]+)*', text):
+                        if match.start() < n < match.end():
+                            n = match.start() if match.start() >= 8 else min(64, match.end())
+                            break
         part, text = text[:n].strip(), text[n:].lstrip()
         if part and re.search(r'\w', part):
             output.append(part)

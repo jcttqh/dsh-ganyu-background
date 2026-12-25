@@ -8,7 +8,7 @@ import threading
 import time
 
 from sources import Harness, LocalEvents, Tail, private_home
-from voice_common import mood, sentences
+from voice_common import mood, render_reply, sentences
 
 PREVIEW = "你好呀，我是甘雨。今天的工作，也让我来帮忙吧。"
 AUDIO_VERSION = "native-phrase-v1"
@@ -118,22 +118,18 @@ class Controller:
                 self.request = None
             def cancelled(token=token):
                 return self.closed or token != self.ticket
-            try:
-                for phrase in parts:
-                    if cancelled():
-                        break
-                    question = "？" in phrase or "?" in phrase
-                    # Bind this request even if a backend has a late callback
-                    # after the synthesis loop has moved to a different turn.
-                    def emit(samples, cancelled=cancelled, generation=generation, question=question):
+            # Capture the ticket in case cancellation races an RVC completion.
+            def emit(phrase, samples, cancelled=cancelled, generation=generation):
+                if not cancelled():
+                    try:
+                        self.audio.push(samples, question="？" in phrase or "?" in phrase,
+                                        generation=generation)
+                    except Exception:
                         if not cancelled():
-                            try:
-                                self.audio.push(samples, question=question, generation=generation)
-                            except Exception:
-                                if not cancelled():
-                                    self.audio_fault.set()
-                                raise
-                    engine.synth(phrase, emit, cancelled)
+                            self.audio_fault.set()
+                        raise
+            try:
+                render_reply(engine, parts, emit, cancelled)
             except Exception as exc:
                 if not cancelled():
                     if isinstance(exc, ValueError):

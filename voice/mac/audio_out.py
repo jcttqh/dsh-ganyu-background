@@ -112,7 +112,7 @@ class AudioOut:
         self._player, self._clock = _player, _clock
         self._lock = threading.Lock()
         self._pending = deque()
-        self._current = None
+        self._current = self._next = None
         self._generation = 0
         self._closed = self._open = self._finished = False
         self._first = -1
@@ -153,6 +153,10 @@ class AudioOut:
         with self._lock:
             self._open = False
             self._pending.clear()
+        if self._next is not None:
+            staged = self._next[0]
+            self._next = None
+            staged.stop()
         if self._current is not None:
             player = self._current[0]
             self._current = None
@@ -189,15 +193,24 @@ class AudioOut:
             return state
         if self._current is not None and not self._current[0].isPlaying():
             self._current = None
-        if self._current is None:
+        # Stage at most one native player while the previous one is audible.
+        # prepareToPlay allocates buffers but must never start a second voice.
+        if self._next is None:
             with self._lock:
-                if not self._pending:
-                    state.update(firstMs=self._first, done=self._finished)
-                    return state
-                x, data, question = self._pending.popleft()
-            player = self._player(data)
-            self._current = (player, x, question)
-            if not player.prepareToPlay() or not player.play():
+                item = self._pending.popleft() if self._pending else None
+                finished = self._finished
+            if item is not None:
+                x, data, question = item
+                player = self._player(data)
+                self._next = (player, x, question)
+                if not player.prepareToPlay():
+                    raise RuntimeError("Mac 无法准备语音")
+            elif self._current is None:
+                state.update(firstMs=self._first, done=finished)
+                return state
+        if self._current is None:
+            self._current, self._next = self._next, None
+            if not self._current[0].play():
                 raise RuntimeError("Mac 无法开始播放")
             if self._first < 0:
                 self._first = max(0, round((self._clock() - self._started)*1000))

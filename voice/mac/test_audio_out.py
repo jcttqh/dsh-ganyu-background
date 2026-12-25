@@ -144,24 +144,44 @@ class OutputTests(unittest.TestCase):
         self.assertTrue(p.pose()["done"])
         self.assertEqual(p.pose()["firstMs"], 350)
 
+    def test_prepares_next_but_never_speaks_over_current(self):
+        p = self.p
+        for _ in range(3):
+            p.push(tone(), generation=self.turn)
+        p.finish(generation=self.turn)
+        for _ in range(4):
+            self.assertTrue(p.pose()["playing"])
+        self.assertEqual(len(self.players), 2)
+        first, second = self.players
+        first.play.assert_called_once()
+        second.prepareToPlay.assert_called_once()
+        second.play.assert_not_called()
+        first.isPlaying.return_value = False
+        self.assertTrue(p.pose()["playing"])
+        second.play.assert_called_once()
+        second.prepareToPlay.assert_called_once()
+
     @patch("audio_out.time.sleep")
     def test_preemption_discards_unplayed_buffers(self, sleep):
         p = self.p
         for _ in range(2):
             p.push(tone(), generation=self.turn)
         p.pose()
+        p.pose()
         second = p.begin()
+        self.players[1].play.assert_not_called()
+        self.players[1].stop.assert_called_once()
         self.players[0].setVolume_fadeDuration_.assert_called_once_with(0., .012)
         sleep.assert_called_once()
         self.players[0].stop.assert_called_once()
         self.assertFalse(p.push(tone(), generation=self.turn))
         self.assertFalse(p.finish(generation=self.turn))
         self.assertFalse(p.pose()["playing"])
-        self.assertEqual(len(self.players), 1)
+        self.assertEqual(len(self.players), 2)
         self.assertTrue(p.push(tone(), generation=second))
         p.close()
         self.assertTrue(p.pose()["done"])
-        self.assertEqual(len(self.players), 1)
+        self.assertEqual(len(self.players), 2)
         with self.assertRaises(RuntimeError):
             p.begin()
 

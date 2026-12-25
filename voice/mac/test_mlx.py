@@ -1,15 +1,17 @@
 """Offline ICL decoding, whole-phrase conversion and cancellation tests."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 import unittest
 
 import numpy as np
 
-from app import measure
+from app import measure, measure_continuity
 from mlx_backend import MLXBackend, SEED, _LockedICL, _Cancelled, load_icl_model, reference
-from voice_common import sentences
+from voice_common import render_reply, sentences
 
 
 class FakeModel:
@@ -132,6 +134,72 @@ class AppleAdapterTests(unittest.TestCase):
             self.assertEqual(job.finish.call_count, 2)
             self.assertFalse(output)
 
+    def test_overlap_order_and_early_delivery(self):
+        engine = MLXBackend.__new__(MLXBackend)
+        engine.guide = Obj()
+        caller = threading.get_ident()
+        second_started, first_ready = threading.Event(), threading.Event()
+        seen = []
+        texts = ["第一句。", "第二句？", "第三句。"]
+
+        def generate(text, cancelled):
+            self.assertEqual(threading.get_ident(), caller)
+            if text == texts[1]:
+                second_started.set()
+                # The first sentence must be delivered before this one is ready.
+                self.assertTrue(first_ready.wait(2))
+            return np.array([texts.index(text)])
+
+        def convert(samples, final):
+            self.assertNotEqual(threading.get_ident(), caller)
+            self.assertTrue(final)
+            if samples[0] == 0:
+                self.assertTrue(second_started.wait(2))
+            return samples
+
+        def emit(text, pcm):
+            self.assertEqual(pcm.dtype, np.float32)
+            seen.append((text, pcm.item()))
+            first_ready.set()
+
+        engine.guide.generate = generate
+        jobs = Mock(side_effect=lambda *_: Obj(convert=convert))
+        with ThreadPoolExecutor(1) as worker, patch.dict(sys.modules, stream_voice=Obj(Utterance=jobs)):
+            engine.pipeline = Obj(worker=worker)
+            render_reply(engine, texts, emit, lambda: False)
+        self.assertEqual(seen, list(zip(texts, range(3))))
+        self.assertEqual(jobs.call_count, 3)
+
+    def test_parallel_cancel_during_conversion_and_recovery(self):
+        engine = MLXBackend.__new__(MLXBackend)
+        cancelled = threading.Event()
+        engine.guide = Obj(generate=lambda text, stop: np.ones(4))
+        emit = Mock()
+
+        def convert(x, final):
+            cancelled.set()
+            return x
+
+        with ThreadPoolExecutor(1) as worker, patch.dict(sys.modules, stream_voice=Obj(
+                Utterance=lambda *_: Obj(convert=convert))):
+            engine.pipeline = Obj(worker=worker)
+            render_reply(engine, ["旧一", "旧二"], emit, cancelled.is_set)
+            emit.assert_not_called()
+            render_reply(engine, ["新一", "新二"], emit, lambda: False)
+            self.assertEqual([call.args[0] for call in emit.call_args_list], ["新一", "新二"])
+
+    def test_earlier_conversion_failure_disables_following_phrase(self):
+        engine = MLXBackend.__new__(MLXBackend)
+        engine.guide = Obj(generate=lambda text, stop: np.ones(4))
+        emit = Mock(side_effect=ValueError("unsafe output"))
+        job = Obj(convert=lambda pcm, final: pcm)
+        with ThreadPoolExecutor(1) as worker, patch.dict(sys.modules, stream_voice=Obj(
+                Utterance=lambda *_: job)):
+            engine.pipeline = Obj(worker=worker)
+            with self.assertRaisesRegex(ValueError, "unsafe output"):
+                render_reply(engine, ["一", "二", "三"], emit, lambda: False)
+        emit.assert_called_once()
+
     def test_uncompiled_decoder(self):
         original = FakeModel.load_speech_tokenizer
         def load(_):
@@ -161,6 +229,24 @@ class AppleAdapterTests(unittest.TestCase):
         text = "我先帮你看一下，剩下的事情我们可以慢慢来。"
         self.assertEqual(sentences(text), ["我先帮你看一下，", "剩下的事情我们可以慢慢来。"])
         self.assertEqual(sentences("这次是 12,345 个字符的例子。"), ["这次是 12,345 个字符的例子。"])
+
+    def test_pacing(self):
+        text = "今天的工作都安排好了。等我把报告送到月海亭，我们一起去城里走走吧。"
+        self.assertEqual([len(x) for x in sentences(text)], [11, 11, 11])
+        for phrase in ("我知道了。今天早上很冷。", "这是数字 12,345.67，后面还有一句话，然后就可以休息了。",
+                       "甘雨" * 12 + "AVFoundation" + "回答" * 7 + "。", "甘雨" * 15 + "。"):
+            self.assertEqual("".join(sentences(phrase)), phrase)
+        self.assertTrue(any("AVFoundation" in part for part in sentences(
+            "甘雨" * 12 + "AVFoundation" + "回答" * 7 + "。")))
+        self.assertEqual(len(sentences("甘雨" * 15 + "。")), 1)
+
+    def test_continuity_accounts_for_backlog_without_playback(self):
+        # Each clip lasts 1 s. Clip two arrives early, and clip three is
+        # 250 ms late relative to the end of both previously buffered clips.
+        engine = Obj(synth=lambda _, emit, stop: emit(.4*np.sin(np.arange(40000)*.04)))
+        result = measure_continuity(engine, clock=iter([0., .5, .6, 2.75]).__next__)
+        self.assertIn("预计句间等待 0 / 250 ms", result)
+        self.assertIn("合计 250 ms", result)
 
 
 if __name__ == "__main__":

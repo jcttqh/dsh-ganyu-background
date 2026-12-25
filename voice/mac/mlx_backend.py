@@ -174,21 +174,65 @@ class MLXBackend:
         torch.set_num_threads(min(4, os.cpu_count() or 4))
         self.pipeline = Pipeline(self)
 
-    def synth(self, text, emit, cancelled):
+    def _prepare(self, text, cancelled):
         if cancelled():
-            return
+            return None
         from stream_voice import Utterance
         start = time.perf_counter()
         phrase = spoken(text)
         try:
             guide = self.guide.generate(phrase, cancelled)
         except _Cancelled:
-            return
+            return None
         if cancelled():
-            return
-        # One pitch estimate and RVC pass per phrase. Never publish a prefix
-        # that depends on the next chunk arriving before the device runs dry.
+            return None
         job = Utterance(self.pipeline, mood(phrase), lambda _: None, start, SEED)
-        audio = job.finish(guide, 24000)
-        if not cancelled():
-            emit(np.ascontiguousarray(audio, dtype=np.float32))
+        return job, guide
+
+    def synth(self, text, emit, cancelled):
+        prepared = self._prepare(text, cancelled)
+        if prepared is not None:
+            job, guide = prepared
+            audio = job.finish(guide, 24000)
+            if not cancelled():
+                emit(np.ascontiguousarray(audio, dtype=np.float32))
+
+    def synth_many(self, parts, emit, cancelled):
+        """Run MLX on its original thread while one whole phrase converts on CPU."""
+        pending = None
+
+        def drain():
+            nonlocal pending
+            if pending is not None:
+                future, pending = pending, None
+                future.result()
+
+        def should_stop():
+            # Propagate a converter / output fault at the next token boundary.
+            if pending is not None and pending.done():
+                drain()
+            return cancelled()
+
+        def deliver(text, job, guide):
+            if cancelled():
+                return
+            # Already on pipeline.worker. Calling finish() here would submit
+            # back to this same single-worker pool and deadlock. Each fresh
+            # job has no prefixes, and _LockedICL validated the 24 kHz rate.
+            audio = job.convert(guide, True)
+            if not cancelled():
+                emit(text, np.ascontiguousarray(audio, dtype=np.float32))
+
+        try:
+            for text in parts:
+                prepared = self._prepare(text, should_stop)
+                if prepared is None:
+                    break
+                drain()
+                if cancelled():
+                    break
+                pending = self.pipeline.worker.submit(deliver, text, *prepared)
+        finally:
+            # Deliver from the worker, not from this wait. The first phrase
+            # is audible even if the second one is still being generated.
+            drain()

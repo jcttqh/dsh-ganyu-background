@@ -48,6 +48,32 @@ def measure(engine, text, *, decoder=None):
             f"原始最大相邻跳变 {np.max(np.abs(np.diff(raw))):.3f}")
 
 
+def measure_continuity(engine, *, clock=time.perf_counter):
+    """Compute queue starvation only. Does not access an audio device."""
+    from audio_out import encode_sentence
+    from voice_common import render_reply, sentences
+    parts = sentences("今天的工作都安排好了。等我把报告送到月海亭，我们一起去城里走走吧。")
+    start = clock()
+    ready = []
+
+    def receive(text, pcm):
+        raw, _ = encode_sentence(pcm)
+        ready.append((text, clock() - start, len(raw) / 40000))
+
+    render_reply(engine, parts, receive, lambda: False)
+    if [text for text, _, _ in ready] != parts or len(ready) < 2:
+        raise ValueError("连续短句不完整或顺序异常")
+    end = 0.
+    waits = []
+    for _, arrival, duration in ready:
+        if end:
+            waits.append(max(0., arrival - end))
+        end = max(arrival, end) + duration
+    delays = " / ".join(f"{gap*1000:.0f}" for gap in waits)
+    return (f"连续 {len(parts)} 句   首句就绪 {ready[0][1]*1000:.0f} ms   "
+            f"预计句间等待 {delays} ms   合计 {sum(waits)*1000:.0f} ms")
+
+
 def bench(device):
     from controller import backend_for
     from audio_out import native_player
@@ -55,9 +81,10 @@ def bench(device):
     start = time.perf_counter()
     engine = backend_for(device)
     print(f"{engine.name}  加载 {time.perf_counter()-start:.2f} s", flush=True)
-    for label, line in [("首次", "嗯，我在。"), ("预热后", "早上好，今天也请多关照。"),
-                        ("连续输出", "不用着急，我会把今天的工作安排好，我们一件一件来。")]:
+    for label, line in [("首次", "嗯，我在。"), ("预热后", "早上好，今天也请多关照。")]:
         print(label, measure(engine, line, decoder=native_player), flush=True)
+    print(measure_continuity(engine), flush=True)
+    print("句间等待只估算等下一句生成的时间，不含自然停顿或设备延迟。")
     print("静音自检通过。已检查整句合成、变声、输出波形和系统文件解码。未播放声音，无法检验实际听感或扬声器。")
 
 
