@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Animated chat background",
+    "description": "Shows your own animated HTML/CSS/JS artwork behind the conversation. It fills the chat body, stays click-through, and is dimmed slightly for readability; turn the plugin off in Plugins to restore the plain theme background."
+  }
+}

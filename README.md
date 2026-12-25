@@ -1,0 +1,60 @@
+# 聊天动态背景（@local/animated-background）
+
+在聊天正文区后面渲染一份**你自己做的 HTML/CSS/JS 动画**。
+当前内置的是「甘雨 · 五官联动版 2.8」试穿页（来自用户提供的 ZIP）：打开后自动进入该页的纯净模式、透明背景，并循环播放它自带的「一键演示」（挑眉、皱眉、转头、微笑、发饰摆动）。
+
+## 工作原理
+
+- 通过 `conversation.hero.frame`（hoc slot）在对话正文里挂一个全尺寸、`z-index: -1` 的图层；
+- 该层里放一个 `iframe`（`sandbox="allow-scripts"`、`srcdoc`），把你创作的单文件 HTML 动画隔离加载，不会污染站点的样式或脚本；
+- 图层 `pointer-events: none`，不挡点击、输入、选择文字；
+- 图层上叠一层用主题背景色（`--dsw-alias-bg-base`）做的遮罩：浅色主题 55%、深色主题 62% 不透明度（插件内用 `--dsh-animated-background-scrim` 变量设定），让正文在动画上仍然清晰；
+- 在「插件」里关闭 **聊天动态背景**，整个层连同样式一起消失，恢复原样。
+
+## 当前背景：甘雨
+
+- 源文件：`ganyu-vtuber\甘雨-五官联动版\试穿.html`（来自用户 ZIP）。
+- `ganyu-vtuber\build-ganyu-background.mjs` 生成 `background.html`：保留原页的 VRM/渲染脚本，去掉未使用的摄像头面捕（MediaPipe）大块数据以减小体积，并注入启动脚本——等模型加载完后点「透明」背景、进「纯净模式」、点「一键演示」。
+- 只在主对话正文区渲染（不渲染到子代理侧栏等内嵌会话），避免重复创建 WebGL 场景。
+- 原极光演示保留在 `background-aurora.html`。
+
+## 换成你自己的动画
+
+1. 编辑 `background.html`（可以是完整的 HTML 页面，也可以只写 `<style>` + 元素 + `<script>`）。
+2. 重新生成嵌入后的客户端脚本：
+
+   ```powershell
+   node build.mjs
+   ```
+
+   （如果 PATH 里没有 node，可用当前的 DSH Electron：`$env:ELECTRON_RUN_AS_NODE=1; & '<DeepSeek Harness.exe>' build.mjs`。）
+3. 到「插件」页把「聊天动态背景」关闭再打开（或让插件重新加载），改动即可生效。
+
+## 说明与限制
+
+- 覆盖范围是**聊天正文区**（空白首页 + 对话内容），不含顶部标题栏和左侧栏。
+- 背景层固定在聊天正文区域，消息滚动时背景不跟着滚。
+- iframe 没有 `allow-same-origin`，你的动画脚本无法读写宿主页面；这是有意的隔离。
+- `background.html` 运行在 `srcdoc` 页面里，没有可用的相对地址：本地图片请用 `data:` URL 内联（`file://` 会被拦截），远程 https 资源受页面安全策略约束。
+- 该图层会给对话正文区建立独立的层叠上下文（为了把背景压在正文之下）。极少数未 portal 到页面顶层的浮层可能因此被 AppFrame 的悬浮层盖住；目前内置的菜单/弹层都已 portal，实测正常。
+- 背景使用 `sandbox="allow-scripts"` 的 iframe 且 `tabIndex=-1`，不会进入 Tab 焦点顺序。
+- `prefers-reduced-motion: reduce` 时启动脚本不会点「一键演示」，角色只保留页面自身的待机（眨眼/呼吸也会按原页逻辑关闭）。换成你自己的动画时也建议尊重该设置。
+- 当前内置的是「甘雨 · 五官联动版 2.8」试穿页动画；原极光演示在 `background-aurora.html`。
+
+## 在另一台电脑安装（GitHub 私有仓库）
+
+1. 在那台电脑用 GitHub Desktop 克隆本仓库（或用 GitHub 网页上的 Download ZIP 下载解压）。
+2. 打开 DSH → 左侧「插件」→「添加插件」→ 选择本地目录 → 选中仓库根目录（有 `package.json` 这一层）。
+3. 启用「聊天动态背景」即可。
+
+或者用 DSH 命令行（需能访问这个私有仓库）：
+
+```powershell
+dsh plugin --profile desktop add github:jcttqh/dsh-ganyu-background
+```
+
+## 许可与使用范围
+
+本仓库是个人私有用途。其中「甘雨 · 五官联动版 2.8」试穿页素材来自提供的 ZIP，其《使用说明》写明
+「此版本用于个人非商业试穿。使用的是你提供的图片，未额外取得角色和原画的商用或分发许可」。
+请勿把这个仓库公开或再分发其中素材。

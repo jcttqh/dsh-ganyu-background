@@ -1,0 +1,3 @@
+- insert:
+    - id: animated-background
+      name: '@local/animated-background'

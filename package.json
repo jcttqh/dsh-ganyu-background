@@ -1,0 +1,36 @@
+{
+  "name": "@local/animated-background",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shows a custom animated HTML/CSS/JS background behind the conversation.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "client.template.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "background.html",
+    "background-aurora.html",
+    "build.mjs",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}
