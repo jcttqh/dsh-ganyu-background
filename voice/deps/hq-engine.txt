@@ -1,0 +1,4 @@
+# CPython 3.13, Windows x64. Isolated target hq/engine.
+accelerate==1.12.0
+qwen-tts==0.1.1
+sox==1.5.0

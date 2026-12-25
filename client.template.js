@@ -35,6 +35,12 @@ window.__ModuleLoader__.load({
     }
 
     const SRCDOC = withBaseStyle(BACKGROUND_HTML)
+    const artwork = new Set()
+
+    // The sandboxed VRM receives only pose controls and performance numbers.
+    // The renderer subscribes to the current main view, never to a transcript dump.
+    __GANYU_EVENTS__
+    __GANYU_STREAM__
 
     function AnimatedBackground({ children }) {
       const [showArtwork, setShowArtwork] = React.useState(false)
@@ -48,6 +54,12 @@ window.__ModuleLoader__.load({
         // One WebGL artwork for the main conversation; embedded chat occurrences stay plain.
         setShowArtwork(variant === null || variant === 'main')
       }, [])
+      React.useEffect(() => {
+        const frame = frameRef.current
+        if (!frame || !showArtwork) return
+        artwork.add(frame)
+        return () => { artwork.delete(frame) }
+      }, [showArtwork])
 
       React.useEffect(() => {
         if (!showArtwork) return
@@ -120,12 +132,13 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'sessions', 'uiSession'],
       apply(ctx) {
         ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register({
           name: 'conversation.hero.frame',
           id: 'animated-background',
         }, AnimatedBackground))
+        ctx.effect(() => connectGanyu(ctx, artwork), 'animated-background: foreground voice')
       },
     }
   },

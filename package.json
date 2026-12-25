@@ -12,6 +12,8 @@
   },
   "files": [
     "index.js",
+    "events.js",
+    "stream.js",
     "client.js",
     "client.template.js",
     "cordis.patch.yml",

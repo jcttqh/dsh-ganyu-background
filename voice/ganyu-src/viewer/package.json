@@ -1,0 +1,14 @@
+{
+  "name": "ganyu-voice-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "3.7.0",
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}

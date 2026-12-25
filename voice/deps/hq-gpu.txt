@@ -1,0 +1,3 @@
+# CPython 3.13, Windows x64. Installed by hq/fetch_gpu.py only.
+torch==2.11.0+cu128
+torchaudio==2.11.0+cu128

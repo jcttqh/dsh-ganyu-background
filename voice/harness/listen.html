@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>甘雨 · 声音与动作试听</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;overflow:hidden;--ink:#213958;color:var(--ink);font-family:"Microsoft YaHei UI","PingFang SC",sans-serif;background:radial-gradient(ellipse at 68% 18%,#fff1ec,transparent 47%),linear-gradient(155deg,#d9e8fc,#eef5fc 45%,#b6cde4)}
+body:before{content:"";position:absolute;left:50%;top:49%;width:min(85vw,82vh);aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;border:1px solid #fff;box-shadow:0 0 0 22px #fff3,0 0 0 23px #fffd,0 0 150px #fff8 inset}
+iframe{position:absolute;inset:0;border:0;width:100%;height:100%;pointer-events:none}
+header{position:absolute;top:clamp(16px,4vw,50px);left:clamp(16px,5vw,60px);text-shadow:0 1px 12px white}
+h1{font:bold clamp(24px,4.2vw,54px) "Songti SC",SimSun,serif;letter-spacing:.1em;margin:4px 0}
+small{font:600 11px/1.5 Georgia;color:#496184;letter-spacing:.25em}
+section{position:absolute;bottom:4vh;left:50%;transform:translateX(-50%);width:min(90vw,510px);padding:17px 20px 14px;background:#f9fcffed;border-radius:24px;box-shadow:0 12px 50px #14295532;backdrop-filter:blur(16px);border:1px solid white}
+strong{font-size:15px}span{float:right;font-size:12px;line-height:23px;color:#60728c}
+audio{display:block;width:100%;height:40px;margin-top:10px}
+@media(max-width:650px){iframe{height:85%;top:3%}header{top:13px}small{font-size:9px}section{bottom:12px}}
+</style></head>
+<body>
+<iframe title="甘雨" sandbox="allow-scripts" tabindex="-1"></iframe>
+<header><small>GANYU</small><h1>甘雨</h1></header>
+<section><strong>固定声线 · 口型试听</strong><span id="state" role="status">加载角色中</span>
+<audio controls preload="auto" aria-label="播放试听" src="data:audio/wav;base64,__AUDIO__"></audio>
+</section>
+<script>
+const frame=document.querySelector('iframe'),audio=document.querySelector('audio'),state=document.querySelector('#state')
+const points=__POINTS__
+let ready=false, i=0, written=0
+frame.onload=()=>{ready=true;state.textContent='离线试听'}
+frame.srcdoc=__AVATAR__
+function sync(){
+  requestAnimationFrame(sync)
+  if(!ready)return
+  const at=1000*audio.currentTime
+  const mode=audio.ended?'done':audio.paused?'idle':'speaking'
+  if(mode==='idle'&&performance.now()-written<100)return
+  written=performance.now()
+  while(i+1<points.length&&points[i+1][0]<=at)i++
+  while(i>0&&points[i][0]>at)i--
+  const p=points[i],n=points[i+1]||p
+  const t=Math.min(1,Math.max(0,(at-p[0])/Math.max(1,n[0]-p[0])))
+  const v=k=>mode==='speaking'?p[k]+(n[k]-p[k])*t:0
+  frame.contentWindow.postMessage({type:'dsh-ganyu-voice',mode,mood:'warm',mouth:v(1),form:v(2),nod:v(3),question:false,meter:null},'*')
+  const next=audio.ended?'已播完':audio.paused?(at?'已暂停':'离线试听'):'朗读中'
+  if(state.textContent!==next)state.textContent=next
+}
+requestAnimationFrame(sync)
+</script>
+</body></html>
