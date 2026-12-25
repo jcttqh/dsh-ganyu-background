@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace GanyuChat
@@ -113,6 +114,7 @@ namespace GanyuChat
             if (voice == null || pending != null) return;
             Voice worker = voice;
             string text = queue.Peek();
+            worker.BeginSentence();
             loading.Restart();
             var request = new Request();
             pending = request;
@@ -291,6 +293,7 @@ namespace GanyuChat
             // Drain in-flight responses instead of restarting a warm GPU worker.
             // The replacement request cannot touch this pipe until the read ends.
             discard = pending != null;
+            if (discard && voice != null) voice.Interrupt();
             queue.Clear();
             Status = "idle";
         }
@@ -311,6 +314,12 @@ namespace GanyuChat
             Process child;
             bool closed;
             int request;
+            EventWaitHandle interrupt;
+
+            // UI-thread only. Reset exclusively after the old pipe reader has
+            // drained the terminal record, never on a worker starting late.
+            public void BeginSentence() { if (interrupt != null) interrupt.Reset(); }
+            public void Interrupt() { if (interrupt != null) interrupt.Set(); }
 
             public Voice(string path) { this.path = path; }
 
@@ -341,6 +350,12 @@ namespace GanyuChat
                     RedirectStandardInput = true, RedirectStandardOutput = true,
                     RedirectStandardError = true, StandardOutputEncoding = Encoding.ASCII
                 };
+                if (rvc && Path.GetFileName(Path.GetDirectoryName(path)) == "hq")
+                {
+                    string name = @"Local\Ganyu-Skip-" + Guid.NewGuid().ToString("N");
+                    interrupt = new EventWaitHandle(false, EventResetMode.ManualReset, name);
+                    info.EnvironmentVariables["GANYU_CANCEL_EVENT"] = name;
+                }
                 Process p = Process.Start(info);
                 lock (gate)
                 {
@@ -415,6 +430,7 @@ namespace GanyuChat
                     child = null;
                 }
                 if (p != null) Release(p, interrupt);
+                if (this.interrupt != null) { this.interrupt.Dispose(); this.interrupt = null; }
             }
         }
 

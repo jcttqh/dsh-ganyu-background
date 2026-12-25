@@ -111,7 +111,8 @@ class Engine:
             subtalker_temperature=.86,max_new_tokens=min(495,max(65,6*len(statement)+42)))
 
     @torch.inference_mode()
-    def synth(self,text,profile=PROFILE,seed=SEED,emit=None):
+    def synth(self,text,profile=PROFILE,seed=SEED,emit=None,interrupted=lambda:False):
+        if interrupted():raise Superseded()
         if emit is None and self.anchor is not None:
             # File previews and streaming playback use the same pitch curve.
             blocks=[]
@@ -127,14 +128,23 @@ class Engine:
             from stream_voice import Pipeline, Utterance
             if self.pipeline is None:
                 self.pipeline=Pipeline(self)
-            utterance=Utterance(self.pipeline,style,lambda a:emit(make_wav(a)),start,seed)
-            hook=self.model.model.talker.register_forward_hook(utterance.collect)
+            def publish(audio):
+                if not interrupted():emit(make_wav(audio))
+            utterance=Utterance(self.pipeline,style,publish,start,seed)
+            def collect(module,args,output):
+                if interrupted():raise Superseded()
+                utterance.collect(module,args,output)
+            hook=self.model.model.talker.register_forward_hook(collect)
             try:
                 waves,sr=self.guide(statement,style,profile)
                 middle=time.perf_counter()
             finally:
                 hook.remove()
+                if interrupted():
+                    for job in utterance.jobs:job.cancel()
+                    utterance.jobs[:]=[job for job in utterance.jobs if not job.cancelled()]
                 utterance.drain()
+            if interrupted():raise Superseded()
             last=utterance.finish(waves[0],sr)
             self.count+=1
             return make_wav(last),dict(profile=profile,generated=self.count,
@@ -159,7 +169,38 @@ class Engine:
             peak=round(float(np.max(abs(audio))),4),load_seconds=self.startup)
         return make_wav(audio),info
 
+class Superseded(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def interrupt_signal():
+    """Receive a per-worker Windows event without a second stdin reader."""
+    name=os.environ.pop("GANYU_CANCEL_EVENT", "")
+    if os.name!="nt" or not re.fullmatch(r"Local\\Ganyu-Skip-[0-9a-f]{32}",name):
+        yield lambda:False
+        return
+    import ctypes
+    from ctypes import wintypes as wt
+    api=ctypes.WinDLL("kernel32",use_last_error=True)
+    api.OpenEventW.argtypes=[wt.DWORD,wt.BOOL,wt.LPCWSTR]
+    api.OpenEventW.restype=wt.HANDLE
+    api.WaitForSingleObject.argtypes=[wt.HANDLE,wt.DWORD]
+    api.WaitForSingleObject.restype=wt.DWORD
+    api.CloseHandle.argtypes=[wt.HANDLE]
+    handle=api.OpenEventW(0x00100000,False,name)  # SYNCHRONIZE
+    try:
+        yield lambda:bool(handle) and api.WaitForSingleObject(handle,0)==0
+    finally:
+        if handle:api.CloseHandle(handle)
+
+
 def serve(stream):
+    with interrupt_signal() as interrupted:
+        return run_worker(stream,interrupted)
+
+
+def run_worker(stream,interrupted):
     stats('starting')
     try:
         engine=Engine()
@@ -185,9 +226,14 @@ def serve(stream):
             def packet(data):
                 stream.write(key+b' +'+base64.b64encode(data)+b'\n')
                 stream.flush()
-            data,info=engine.synth(text,emit=packet)
+            data,info=engine.synth(text,emit=packet,interrupted=interrupted)
             reply=base64.b64encode(data)
             stats('ready',**info)
+        except Superseded:
+            # Exactly one terminal record for the retiring request. The UI
+            # knows it is draining and won't treat this as a failed model.
+            stats('ready',generated=engine.count,interrupted=True)
+            reply=b'ERROR'
         except Exception as e:
             stats('error',reason=type(e).__name__)
             reply=b'ERROR'

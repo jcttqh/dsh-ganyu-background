@@ -194,8 +194,10 @@ namespace GanyuChat {
                 string message=actor.Render.Status=="retry"?"渲染重试中":actor.Render.Status!="ready"?"加载中":
                     hidden?"已隐藏":actor.Muted?"已静音":v.State=="error"?"语音不可用":actor.Mode=="speaking"?"朗读中":
                     v.State=="starting"?"高音质预热中":
-                    !foreground && actor.Waiting?"等待切回聊天":actor.Voice.Status=="loading"?"语音合成中":actor.Mode=="thinking"?"思考中":
+                    actor.Waiting||actor.Voice.Status=="loading"?"语音合成中":actor.Mode=="thinking"?"思考中":
                     inHarness?"已连接 DeepSeek Harness":actor.Input.Local.Status=="ready"?"已连接当前对话":"等待对话事件";
+                if(actor.Owner=="codex")message+=" · Codex";
+                if(actor.Owner=="harness")message+=" · Harness";
                 if(v.Fallback && v.Actual=="standard")message+=" · 标准回退";
                 tray.Text=state.Text="甘雨 · "+message;
                 Report(key,now);
@@ -214,7 +216,8 @@ namespace GanyuChat {
                     x=r.Left,y=r.Top,width=r.Width,opacity=layer.ActualOpacity,pipe=actor.Input.Status,
                     received=actor.Input.Count,lastEvent=actor.Last,mode=actor.Mode,speech=actor.Voice.Status,played=actor.Voice.Played,
                     voiceSelected=actor.Voice.Selected,voiceActual=actor.Voice.Actual,voiceState=actor.Voice.State,
-                    voiceOwner=actor.Owner,harnessConnected=harness.Connected,harnessFocused=harness.Focus!=0,
+                    voiceOwner=actor.Owner,voicePolicy="latest-reply",harnessConnected=harness.Connected,
+                    harnessBound=harness.Focus!=0,harnessFocused=layer.HarnessForeground && harness.Focus!=0,
                     harnessConnects=harness.Connects,harnessFocusChanges=harness.FocusChanges,
                     harnessEvents=harness.Count,harnessFrames=harness.Frames,
                     voiceFallback=actor.Voice.Fallback,voiceReason=actor.Voice.Reason,

@@ -26,8 +26,12 @@ namespace GanyuChat {
                         if(cmd=="codex" || cmd=="harness" || cmd=="other") {
                             codex=cmd=="codex";harness=cmd=="harness";
                         }
-                        if(cmd.StartsWith("reply"))a.Input.Events.Enqueue(new MessageEvent{
-                            type="Stop",turn=cmd,source="session",text="你好，今天辛苦啦。"});
+                        if(cmd.StartsWith("reply") || cmd.StartsWith("start/") || cmd.StartsWith("stop/")){
+                            int slash=cmd.IndexOf('/');
+                            a.Input.Events.Enqueue(new MessageEvent{
+                                type=cmd.StartsWith("start/")?"UserPromptSubmit":cmd.StartsWith("stop/")?"Interrupt":"Stop",
+                                turn=slash<0?cmd:cmd.Substring(slash+1),source="session",text="你好，今天辛苦啦。"});
+                        }
                         if(cmd=="mute"||cmd=="unmute")a.Muted=cmd=="mute";
                         read=Task.Run(()=>Console.ReadLine());
                     }

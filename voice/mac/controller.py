@@ -1,4 +1,4 @@
-"""One warm voice worker, one playback clock and one foreground owner."""
+"""One playback clock for both clients. The latest readable final reply wins."""
 from collections import deque
 import json
 import math
@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 import time
 
-from sources import Harness, Tail, private_home
+from sources import Harness, LocalEvents, Tail, private_home
 from voice_common import mood, sentences
 
 PREVIEW = "你好呀，我是甘雨。今天的工作，也让我来帮忙吧。"
@@ -35,7 +35,7 @@ class Controller:
         self.meter_enabled = prefs.get("meter") is not False
         self.session = None
         self.tail = None
-        self.local = deque(maxlen=48)
+        self.local = LocalEvents()
         self.completed = deque(maxlen=80)
         if audio is None:
             from audio_out import AudioOut
@@ -43,8 +43,10 @@ class Controller:
         self.audio = audio
         self.link = harness or Harness()
         self.owner, self.view = "none", 0
+        self.harness_epoch = 0
         self.mode, self.mood, self.since = "idle", "neutral", 0
-        self.active = self.reading = None
+        self.active = {}  # source -> (pending turn, arrival time)
+        self.reading = None  # (source, turn) currently synthesizing or playing
         self.error = ""
         self.error_at = 0
         self.request = None
@@ -73,13 +75,12 @@ class Controller:
             self._error("设置暂时无法保存")
 
     def bind(self, path):
-        events = deque(maxlen=48)
+        events = LocalEvents()
         try:
             tail = Tail(path, events.append)
         except (OSError, ValueError, RuntimeError):
             return False
-        if self.owner == "codex":
-            self.stop()
+        self._unbind("codex")
         if self.tail:
             self.tail.close()
         self.tail, self.local = tail, events
@@ -111,14 +112,16 @@ class Controller:
                     return
                 token, generation, parts = self.request
                 self.request = None
-            def cancelled():
+            def cancelled(token=token):
                 return self.closed or token != self.ticket
             try:
                 for phrase in parts:
                     if cancelled():
                         break
                     question = "？" in phrase or "?" in phrase
-                    def emit(samples):
+                    # Bind this request even if a backend has a late callback
+                    # after the synthesis loop has moved to a different turn.
+                    def emit(samples, cancelled=cancelled, generation=generation, question=question):
                         if not cancelled():
                             self.audio.push(samples, question=question, generation=generation)
                     engine.synth(phrase, emit, cancelled)
@@ -139,14 +142,32 @@ class Controller:
             self.mode, self.since = value, time.monotonic()
             self.next_pose = 0
 
-    def stop(self):
+    def _rest(self):
+        if self.active:
+            self._mode("thinking")
+            self.mood = "focused"
+        else:
+            self._mode("idle")
+            self.mood = "neutral"
+
+    def _cancel_audio(self):
         with self.change:
             self.ticket += 1
             self.request = None
         self.audio.stop()
-        self.active = self.reading = None
-        self._mode("idle")
-        self.mood = "neutral"
+        self.reading = None
+        self._rest()
+
+    def _unbind(self, source):
+        pending = self.active.pop(source, None)
+        if self.reading and self.reading[0] == source:
+            self._cancel_audio()
+        elif pending and not self.reading:
+            self._rest()
+
+    def stop(self):
+        self.active.clear()
+        self._cancel_audio()
 
     def set_muted(self, value):
         self.muted = bool(value)
@@ -159,19 +180,18 @@ class Controller:
         self._save()
 
     def preview(self):
-        if self.view and not self.muted:
-            self._play(PREVIEW, "preview")
+        self._play(sentences(PREVIEW), ("preview", "preview"))
 
-    def _play(self, text, key):
-        self.stop()
-        parts = sentences(text)
-        if self.failed or not parts or self.muted or not self.view:
+    def _play(self, parts, key):
+        if self.failed or not parts or self.muted:
             return
+        self._cancel_audio()
         try:
             generation = self.audio.begin()
         except Exception:
             self._error("无法打开当前音频输出")
             return
+        self.error = ""
         self.reading = key
         self.mood = mood("".join(parts))
         self._mode("thinking")
@@ -183,23 +203,41 @@ class Controller:
     def _event(self, source, event):
         kind, turn, text = event
         key = (source, turn)
+        pending = self.active.get(source)
+        matches = pending is not None and pending[0] == turn
         if kind == "Interrupt":
-            if key in (self.reading, self.active):
-                self.stop()
-            self.completed.append(key)
+            if matches:
+                self.active.pop(source)
+            if key == self.reading:
+                self._cancel_audio()
+            elif matches and not self.reading:
+                self._rest()
+            if key not in self.completed:
+                self.completed.append(key)
             return
         if key in self.completed:
             return
         if kind == "UserPromptSubmit":
-            if self.active != key:
-                if self.active:
-                    self.completed.append(self.active)
-                self.stop()
-                self.active, self.mood = key, "focused"
-                self._mode("thinking")
-        elif kind == "Stop" and self.active in (key, None):
+            if matches:
+                return
+            if pending:
+                self.completed.append((source, pending[0]))
+            self.active[source] = (turn, time.monotonic())
+            if self.reading and self.reading[0] == source:
+                self._cancel_audio()
+            elif not self.reading:
+                self._rest()
+        elif kind == "Stop":
+            if matches:
+                self.active.pop(source)
+                if not self.reading:
+                    self._rest()
+            # An empty or fully filtered answer cannot claim the device.
+            parts = sentences(text) if isinstance(text, str) and text.strip() else []
+            if not parts:
+                return
             self.completed.append(key)
-            self._play(text, key)
+            self._play(parts, key)
 
     def _meter(self, now):
         if not self.meter_enabled or not self.view:
@@ -220,24 +258,25 @@ class Controller:
 
     def tick(self, owner):
         now = time.monotonic()
-        focus, incoming = self.link.take()
+        focus, incoming = self.local.take(self.link)
+        if focus != self.harness_epoch:
+            self._unbind("harness")
+            self.harness_epoch = focus
+        # Foreground changes only decide which surface receives animation.
         view = -1 if owner == "codex" else focus if owner == "harness" else 0
         if view != self.view:
-            self.stop()
             self.view = view
             self.next_pose = 0
         self.owner = owner
+        for source, event in incoming:
+            self._event(source, event)
         if self.failed and (self.reading or self.active):
             self.stop()
-        while self.local:
-            event = self.local.popleft()
-            if view < 0:
-                self._event("codex", event)
-            elif event[0] in ("Stop", "Interrupt"):
-                self.completed.append(("codex", event[1]))
-        if view > 0:
-            for event in incoming:
-                self._event("harness", event)
+        for source, (_, since) in list(self.active.items()):
+            if now - since > 1200:
+                del self.active[source]
+                if not self.reading:
+                    self._rest()
         pose = self.audio.pose()
         if self.reading:
             self.underruns = pose["underruns"]
@@ -253,9 +292,7 @@ class Controller:
             elif self.mode == "speaking":
                 self._mode("thinking")
         if self.mode == "done" and now-self.since > 1.7:
-            self.stop()
-        if self.active and now-self.since > 1200:
-            self.stop()
+            self._rest()
         speaking = self.mode == "speaking"
         elapsed = max(0, now-self.since)
         nod = .68*math.sin(elapsed*math.pi/.79)**2 if speaking and elapsed < .79 else 0.
@@ -275,11 +312,17 @@ class Controller:
             return "已静音"
         if not self.ready:
             return "语音模型预热中…"
-        where = "Codex" if self.view < 0 else "Harness" if self.view else "待机"
-        if self.owner == "harness" and not self.view:
+        if self.reading:
+            source = {"codex": "Codex", "harness": "Harness", "preview": "试音"}[self.reading[0]]
+            where = source + (" 朗读中" if self.mode == "speaking" else " 准备朗读")
+        elif self.active:
+            where = " / ".join("Codex" if s == "codex" else "Harness" for s in self.active) + " 思考中"
+        elif self.owner == "harness" and not self.view:
             return "请进入 Harness 主对话并启用聊天动态背景"
-        if self.owner == "codex" and not self.reading and (not self.tail or not self.tail.ready):
+        elif self.owner == "codex" and (not self.tail or not self.tail.ready):
             return "请绑定一个 Codex 会话，可先试音"
+        else:
+            where = "待机"
         timing = f" · 首音 {self.first} ms" if self.first else ""
         gaps = f" · 断流 {self.underruns}" if self.underruns else ""
         return f"{where} · {self.backend}{timing}{gaps}"

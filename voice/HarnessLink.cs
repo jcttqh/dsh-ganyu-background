@@ -19,11 +19,11 @@ namespace GanyuChat {
             public string text {get; set;}
         }
         sealed class Entry { public int version; public MessageEvent message; }
-        readonly ConcurrentQueue<Entry> inbox=new ConcurrentQueue<Entry>();
+        volatile ConcurrentQueue<Entry> inbox=new ConcurrentQueue<Entry>();
         readonly string address;
         volatile bool closed;
         volatile NamedPipeServerStream server;
-        volatile int version; // odd while the main view is focused; changes on every view change
+        volatile int version; // odd while bound to a main chat, independent of OS focus
         int sending;
         public volatile bool Connected;
         public int Count,Frames,Connects,FocusChanges;
@@ -33,6 +33,7 @@ namespace GanyuChat {
             new Thread(Listen){IsBackground=true,Name="Ganyu Harness link"}.Start();
         }
         void SetFocus(bool active) {
+            inbox=new ConcurrentQueue<Entry>();
             version=(version&~1)+2+(active?1:0);
             if(active)Interlocked.Increment(ref FocusChanges);
         }
@@ -49,8 +50,10 @@ namespace GanyuChat {
         }
         public bool Take(int focus,out MessageEvent message){
             Entry entry;
-            while(inbox.TryDequeue(out entry)){
-                if(entry.version==focus && Focus==focus) {message=entry.message;return true;}
+            var queue=inbox;
+            if(focus!=0 && Focus==focus && queue.TryDequeue(out entry) &&
+               entry.version==focus && Focus==focus){
+                message=entry.message; return true;
             }
             message=null;
             return false;

@@ -12,6 +12,8 @@ using System.Web.Script.Serialization;
 
 namespace GanyuChat {
     internal sealed class MessageEvent {
+        static long sequence;
+        internal readonly long Arrival=Interlocked.Increment(ref sequence);
         public string type{get;set;}
         public string turn{get;set;}
         public string text{get;set;}

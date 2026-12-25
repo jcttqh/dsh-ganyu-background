@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
     function watchGanyu(ctx, update) {
       const main = ctx.uiSession.adapter.current
       const completed = new Map()
-      let binding, releaseFeed, active, disposed = false
+      let binding, releaseFeed, initialized = false, disposed = false
 
       // Called on the successful close only. Never read reasoning, streams,
       // attachments, tool arguments or the transcript's historical entries.
@@ -58,26 +58,20 @@ window.__ModuleLoader__.load({
         return text.replace(/[\uD800-\uDBFF]$/, '').trim()
       }
 
-      function focus(reset, blur) {
-        const next = !!binding && !blur && document.visibilityState === 'visible' && document.hasFocus()
-        if (reset || active !== next) {
-          active = next
-          update({ type: 'Focus', active })
-        }
-      }
-
       function follow(owner) {
-        const id = owner.sessionId
-        const source = owner.eventSource
+        const { id, source } = owner
         let revision = source.getSnapshot().revision
         let turn = -1, step = -1, message
 
         function consume(row) {
-          if (row?.type !== 'event') return
+          if (row?.type !== 'event' || !row.event) return
           const event = row.event
+          if ((row.sessionId != null && row.sessionId !== id) ||
+              (event.sessionId != null && event.sessionId !== id)) return
           if (event.type !== 'turn/start' && event.type !== 'turn/end' &&
               event.type !== 'step/start' && event.type !== 'assistant/message') return
           const data = event.data
+          if (data?.sessionId != null && data.sessionId !== id) return
           const number = data?.turn
           if (!Number.isSafeInteger(number) || number < 0 ||
               number <= (completed.get(id) ?? -1) || number < turn) return
@@ -89,8 +83,7 @@ window.__ModuleLoader__.load({
             message = undefined
           }
           if (event.type === 'turn/start') {
-            focus(false, false)
-            if (fresh && active) update({ type: 'UserPromptSubmit', turn: key })
+            if (fresh) update({ type: 'UserPromptSubmit', turn: key })
           } else if (event.type === 'step/start' || event.type === 'assistant/message') {
             if (Number.isSafeInteger(data.step)) {
               if (data.step < step) return
@@ -99,17 +92,14 @@ window.__ModuleLoader__.load({
             }
             if (event.type !== 'assistant/message') return
             if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return
-            // A binding can gain focus after the model finishes a step and before
-            // the turn closes. Defer reading the final message until that boundary.
+            // A later step may supersede this message. Read text only on completion.
             message = data.interrupted ? undefined : data.message
           } else if (event.type === 'turn/end') {
-            focus(false, false)
             const finalMessage = message
             message = undefined
             completed.delete(id)
             completed.set(id, number)
             if (completed.size > 128) completed.delete(completed.keys().next().value)
-            if (!active) return
             const text = data.reason?.kind === 'completed' ? visibleText(finalMessage) : ''
             update(text ? { type: 'Stop', turn: key, text } : { type: 'Interrupt', turn: key })
           }
@@ -135,36 +125,32 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // Focus is the existing wire name for the selected main session. A dimmed,
+      // minimized or background window keeps its binding and receives live finals.
       function sync() {
         if (disposed) return
-        const id = main.getSnapshot().key
-        const next = id === undefined ? undefined : ctx.sessions.binding(id)
-        if (binding === next && active !== undefined) return
+        const key = main.getSnapshot().key
+        const owner = key == null ? undefined : ctx.sessions.binding(key)
+        const source = owner?.sessionId === key ? owner?.eventSource : undefined
+        const id = source ? key : undefined
+        // The adapter can recreate the owner wrapper for an unchanged event feed.
+        if (initialized && binding?.id === id && binding?.source === source) return
+        const notify = !initialized || binding?.id !== id
+        initialized = true
         releaseFeed?.()
-        binding = next
+        binding = source ? { id, source } : undefined
         releaseFeed = binding ? follow(binding) : undefined
-        // A -> B must cancel A's playback even if the window stays focused.
-        focus(true, false)
-      }
-
-      function onFocus(event) {
-        if (!disposed) focus(false, event.type === 'blur')
+        if (notify) update({ type: 'Focus', active: !!binding })
       }
 
       const releaseMain = main.subscribe(sync)
-      window.addEventListener('focus', onFocus)
-      window.addEventListener('blur', onFocus)
-      document.addEventListener('visibilitychange', onFocus)
       sync()
       return function dispose() {
         if (disposed) return
         disposed = true
         releaseMain()
         releaseFeed?.()
-        window.removeEventListener('focus', onFocus)
-        window.removeEventListener('blur', onFocus)
-        document.removeEventListener('visibilitychange', onFocus)
-        if (active) update({ type: 'Focus', active: false })
+        if (binding) update({ type: 'Focus', active: false })
       }
     }
     function connectGanyu(ctx, frames) {
@@ -241,7 +227,9 @@ window.__ModuleLoader__.load({
               }
               if (data.type==='dsh-ganyu-voice') pose=data
             }
-            if (pose && online && active && document.hasFocus() && document.visibilityState==='visible') paint(pose)
+            // Keep a visible, unfocused window in sync. After a suspended renderer
+            // resumes, send only the newest frame from each batch.
+            if (pose && online && active) paint(pose)
           }
         } catch { /* App or host restarted. Restore focus only, never old speech. */ }
         finally {

@@ -18,11 +18,14 @@ namespace GanyuChat {
         readonly Queue<string> completed=new Queue<string>();
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly JavaScriptSerializer json=new JavaScriptSerializer();
-        string active,reading;
+        const int Codex=1, Harness=2;
+        readonly string[] active=new string[3];
+        readonly List<MessageEvent> batch=new List<MessageEvent>(12);
+        string reading;
         string[] pending;
-        long since,next;
-        int activeView; // -1 Codex, 0 background, positive Harness focus generation
-        public string Owner {get{return activeView<0?"codex":activeView>0?"harness":"none";}}
+        long since,next,lastSpoken;
+        int owner,view,binding;
+        public string Owner {get{return owner==Codex?"codex":owner==Harness?"harness":"none";}}
         public Actor(bool silent,string testSession=null,Speech testVoice=null){
             Voice=testVoice??new Speech(silent);
             Input=new Bridge(silent,testSession);
@@ -33,6 +36,8 @@ namespace GanyuChat {
         }
         public void Cancel(){
             pending=null;
+            reading=null;
+            owner=0;
             Voice.Stop();
             Result="stopped";
             Set("idle","neutral");
@@ -42,46 +47,62 @@ namespace GanyuChat {
             Cancel();
             Voice.Select(quality);
             if(!Muted&&!Disabled)Voice.Prepare();
-            if(!String.IsNullOrEmpty(active)){Set("thinking","focused");Result="thinking";}
+            if(active[Codex]!=null || active[Harness]!=null){Set("thinking","focused");Result="thinking";}
         }
         void Mark(string turn){
             if(String.IsNullOrEmpty(turn) || completed.Contains(turn))return;
             completed.Enqueue(turn);
-            if(completed.Count>32)completed.Dequeue();
+            if(completed.Count>128)completed.Dequeue();
         }
-        void Handle(MessageEvent e,bool visible){
+        void Handle(MessageEvent e){
+            int source=e.source=="harness"?Harness:Codex;
             if(e.type=="Stop" && String.IsNullOrWhiteSpace(e.text))return;
-            if(String.IsNullOrEmpty(e.turn)) {
-                if(e.type!="Interrupt" && String.IsNullOrEmpty(active))return;
-                e.turn=active;
+            string key=String.IsNullOrEmpty(e.turn)?active[source]:source+"/"+e.turn;
+            if(e.type=="Interrupt" && key==null && owner==source)key=reading;
+            if(key==null)return;
+            if(e.type=="Interrupt"){
+                Mark(key);
+                if(active[source]==key)active[source]=null;
+                if(owner==source && reading==key)Cancel();
+                else if(owner==0 && Mode=="thinking" && active[Codex]==null && active[Harness]==null)Cancel();
+                return;
             }
-            if(!String.IsNullOrEmpty(e.turn) && completed.Contains(e.turn) && !(e.type=="Interrupt" && e.turn==reading))return;
-            if(e.type=="UserPromptSubmit" && active==e.turn)return;
-            if(e.type!="UserPromptSubmit" && !String.IsNullOrEmpty(e.turn) && !String.IsNullOrEmpty(active) && active!=e.turn)return;
-            Origin=e.source??"unknown";
-            Last=e.type;
+            if(completed.Contains(key))return;
             if(e.type=="UserPromptSubmit"){
-                if(active!=e.turn)Mark(active);
-                active=e.turn;reading=null;
-                Cancel(); Set("thinking","focused");
+                if(active[source]==key)return;
+                Mark(active[source]);
+                active[source]=key;
+                // Only a prompt from the speaker's own chat can interrupt it.
+                if(owner!=0 && owner!=source)return;
+                Cancel();
+                Last=e.type;Origin=e.source??"unknown";
+                Set("thinking","focused");
                 Result="thinking";
                 if(!Muted&&!Disabled)Voice.Prepare();
                 return;
             }
-            Mark(e.turn ?? active); active=null;
-            Cancel();
-            reading=null;
-            if(e.type!="Stop" || Disabled) return;
-            reading=e.turn;
+            if(e.type!="Stop" || (active[source]!=null && active[source]!=key))return;
+            Mark(key);
+            active[source]=null;
+            if(Disabled || e.Arrival<=lastSpoken)return;
+            string[] sentences;
+            string mood="neutral";
             try {
-                var sentences=Reply.Sentences(e.text??"");
-                string mood=Reply.Mood(String.Join(" ",sentences));
-                if(sentences.Length>0 && !Muted) {
-                    pending=sentences;
-                    Result=visible?"preparing":"waiting";
-                    Set("thinking",mood);
-                } else {Result=Muted?"muted":"filtered";Set("done",mood);}
-            } catch(RegexMatchTimeoutException) { Result="filtered";Set("done","neutral"); }
+                sentences=Reply.Sentences(e.text);
+                if(sentences.Length>0)mood=Reply.Mood(String.Join(" ",sentences));
+            } catch(RegexMatchTimeoutException) {sentences=new string[0];}
+            // Filter before preemption: code-only or muted turns never take the channel.
+            if(sentences.Length==0 || Muted){
+                if(owner==0){Result=Muted?"muted":"filtered";Set("done",mood);}
+                return;
+            }
+            Cancel();
+            owner=source;reading=key;
+            lastSpoken=e.Arrival;
+            Origin=e.source??"unknown";Last=e.type;
+            pending=sentences;
+            Result="preparing";
+            Set("thinking",mood);
         }
         public void Preview() {
             Cancel();
@@ -89,54 +110,53 @@ namespace GanyuChat {
             if(!Muted) {
                 pending=new[]{"你好呀，我是甘雨。今天的工作，也让我来帮忙吧。"};
                 Set("thinking","warm");
-            } else Set("done","warm");
+            }
         }
-        // A focus change retires the entire old queue, even during synthesis.
-        // No pending text from a hidden window is replayed when it returns.
+        // The visible window chooses a renderer. An accepted reply owns audio
+        // until it finishes or is superseded, even with both windows minimized.
         public void Route(bool codex,bool harness,HarnessLink link,object meter,bool preview) {
-            int view=Disabled?0:codex?-1:harness?link.Focus:0;
-            if(view!=activeView){
-                Cancel(); active=null;reading=null;
-                activeView=view;
-                Result="idle";
+            int bound=link==null?0:link.Focus;
+            if(bound!=binding){
+                Mark(active[Harness]);active[Harness]=null;
+                if(owner==Harness || (owner==0 && Mode=="thinking" && active[Codex]==null))Cancel();
+                binding=bound;
             }
+            int target=Disabled?0:codex?-1:harness?bound:0;
+            if(target!=view){view=target;next=0;}
             MessageEvent e;
-            while(Input.Events.TryDequeue(out e)) {
-                if(view<0)Handle(e,true);
-                else if(e.type=="Stop" || e.type=="Interrupt")Mark(e.turn);
-            }
-            while(link.Take(view,out e))Handle(e,true);
-            if(preview && view!=0)Preview();
-            Advance(view!=0,view>0?link:null,meter);
+            batch.Clear();
+            while(Input.Events.TryDequeue(out e))batch.Add(e);
+            if(link!=null)while(link.Take(bound,out e))batch.Add(e);
+            if(batch.Count>1)batch.Sort((a,b)=>a.Arrival.CompareTo(b.Arrival));
+            foreach(var message in batch)Handle(message);
+            batch.Clear();
+            if(preview && target!=0)Preview();
+            Advance(target!=0,target>0?link:null,meter);
         }
         public void Step(bool visible) {
-            MessageEvent e;
-            while(Input.Events.TryDequeue(out e))Handle(e,visible);
-            Advance(visible,null,null);
+            Route(visible,false,null,null,false);
         }
         void Advance(bool visible,HarnessLink link,object meter) {
             long now=clock.ElapsedMilliseconds;
             if((Muted||Disabled) && (Voice.Busy||pending!=null))Cancel();
-            if(!visible && Voice.Busy && Voice.Status=="playing"){Cancel(); Result="background";}
-            if(!visible && (pending!=null || Voice.Busy) && now-since>60000){Cancel();Result="expired";}
-            if(visible && pending!=null && (link!=null||Render.Status=="ready"||now-since>8500)) {
+            if(pending!=null) {
                 Result="preparing";
                 Voice.Start(pending);pending=null;
             }
-            // Hidden windows may drain a cancelled request but must never start sound.
-            if(visible||!Voice.Busy)Voice.Tick();
+            Voice.Tick();
             if(Voice.Status=="playing" && Mode!="speaking"){Result="playing";Set("speaking",Mood);}
             if(Voice.Status=="loading" && Mode=="speaking"){Result="preparing";Set("thinking",Mood);}
-            if(!Voice.Busy && (Mode=="speaking"||Mode=="thinking" && pending==null && Voice.Status=="error")){
+            if(!Voice.Busy && (Mode=="speaking" || Mode=="thinking" && Voice.Status=="error")){
+                reading=null;owner=0;
                 Result=Voice.Status=="error"?"voice_error":"finished";Set("done",Mood);
             }
-            if(Mode=="done" && now-since>1700 || Mode=="thinking" && now-since>1200000) Set("idle","neutral");
+            if(Mode=="done" && now-since>1700 || Mode=="thinking" && owner==0 && now-since>1200000) Set("idle","neutral");
             if(!visible || now<next || (link==null && Render.Status!="ready")) return;
             double nod=Mode=="speaking" && now-since<790 ? .68*Math.Pow(Math.Sin((now-since)*Math.PI/790),2):0;
             string pose=json.Serialize(new{type="dsh-ganyu-voice",mode=Mode,mood=Mood,
                 mouth=Mode=="speaking"?Voice.Mouth:0,form=Mode=="speaking"?Voice.Form:0,nod=nod,
                 question=Mode=="speaking" && Voice.Question,meter=meter});
-            if(link!=null?link.Send(activeView,pose):Render.Ask(pose)){
+            if(link!=null?link.Send(view,pose):Render.Ask(pose)){
                 if(Mode=="speaking"){TalkFrames++; if(Voice.Mouth>.18)MouthFrames++;}
                 int period=Mode=="speaking"?38:Mode=="idle"?110:Mode=="thinking"?82:55;
                 next=now+period;

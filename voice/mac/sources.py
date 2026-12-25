@@ -1,5 +1,6 @@
 """Single-user Unix socket for Harness and a live, explicitly bound Codex file."""
 from collections import deque
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,46 @@ import time
 
 HOME = Path.home() / ".ganyu"
 LIMIT = 512 * 1024
+_order = count()
+
+
+class _Arrival(tuple):
+    """Preserve the public (kind, turn, text) tuple and add local receive order."""
+    def __new__(cls, event):
+        item = super().__new__(cls, event)
+        item.order = next(_order)
+        return item
+
+
+class LocalEvents:
+    """Take a single consistent cut of both producers, ordered by arrival."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.events = deque()
+
+    def __len__(self):
+        return len(self.events)
+
+    def append(self, event):
+        with self.lock:
+            self.events.append(_Arrival(event))
+
+    def extend(self, events):
+        for event in events:
+            self.append(event)
+
+    def take(self, link):
+        # No writer holds both locks. Keep the Codex queue stable until
+        # Harness has also detached its batch under its own socket lock.
+        with self.lock:
+            epoch, incoming = link.take()
+            local, self.events = self.events, deque()
+        batch = [("codex", event) for event in local]
+        if epoch:
+            batch.extend(("harness", event) for event in incoming)
+        # A simple test adapter can still supply unstamped tuples, in order.
+        batch.sort(key=lambda row: getattr(row[1], "order", float("inf")))
+        return epoch, batch
 
 
 def private_home():
@@ -102,7 +143,7 @@ class Tail:
 
 
 class Harness:
-    """One owner. The socket carries requests in, and bounded animation frames out."""
+    """Focus identifies the bound main session, independent of window focus."""
     def __init__(self, path=None):
         self.path = Path(path) if path else private_home() / "voice.sock"
         self.lock = threading.Lock()
@@ -139,7 +180,7 @@ class Harness:
             elif self.focus:
                 event = limited(data.get("type"), data.get("turn"), data.get("text"))
                 if event:
-                    self.inbox.append(event)
+                    self.inbox.append(_Arrival(event))
 
     def _serve(self):
         while not self.end.is_set():

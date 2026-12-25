@@ -72,7 +72,9 @@ function connectGanyu(ctx, frames) {
           }
           if (data.type==='dsh-ganyu-voice') pose=data
         }
-        if (pose && online && active && document.hasFocus() && document.visibilityState==='visible') paint(pose)
+        // Keep a visible, unfocused window in sync. After a suspended renderer
+        // resumes, send only the newest frame from each batch.
+        if (pose && online && active) paint(pose)
       }
     } catch { /* App or host restarted. Restore focus only, never old speech. */ }
     finally {

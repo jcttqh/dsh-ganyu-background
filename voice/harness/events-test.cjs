@@ -36,7 +36,7 @@ const forbidden = { type: 'reasoning', get text() { throw Error('reasoning') } }
 const hidden = { type: 'text', get text() { throw Error('not eligible') } }
 const a = session('a'), b = session('b')
 const main = source({ key: 'a' })
-const ctx = { uiSession: { adapter: { current: main } }, sessions: { binding: id => ({ a, b })[id] } }
+const ctx = { uiSession: { adapter: { current: main } }, sessions: { binding: id => ({ ...({ a, b })[id] }) } }
 const window = new EventTarget()
 let focused = true
 const document = Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => focused })
@@ -71,16 +71,31 @@ a.append(reply(3, [hidden, { type: 'tool-call' }]), end(3))
 a.append(reply(4, [hidden], 0, true), end(4))
 a.append(reply(5, [hidden]), end(5, 'aborted'))
 for (let i = 2; i <= 5; ++i) assert.deepEqual(received.shift(), event('Interrupt', 'dsh:a:' + i))
+// Changing foreground apps or minimizing must neither release the binding
+// nor silence an already started or entirely background turn.
 focus(false)
-a.append(start(6), reply(6, [hidden]), end(6))
+a.append(start(6), reply(6, [text('background')]), end(6))
 a.append(start(7), reply(7, [text('back')]))
+main.publish({ key: 'a' })
 focus(true)
 a.append(end(7))
-expect(inactive, active, event('Stop', 'dsh:a:7', 'back'))
+expect(event('UserPromptSubmit', 'dsh:a:6'), event('Stop', 'dsh:a:6', 'background'),
+  event('UserPromptSubmit', 'dsh:a:7'), event('Stop', 'dsh:a:7', 'back'))
 visible(false)
-a.append(start(8), reply(8, [hidden]), end(8))
+focus(false)
+a.append(start(8), reply(8, [forbidden, text('minimized')]), end(8))
+expect(event('UserPromptSubmit', 'dsh:a:8'), event('Stop', 'dsh:a:8', 'minimized'))
 visible(true)
-expect(inactive, active)
+focus(true)
+a.append(end(8))
+expect()
+assert.equal(a.eventSource.size(), 1)
+const child = reply(9, [hidden])
+child.event.sessionId = 'child'
+const other = row('assistant/message', 9, { sessionId: 'subtask', message: { content: [hidden] } })
+a.append(child, other, { ...end(9), sessionId: 'child' }, row('subtask/end', 9))
+expect()
+visible(false)
 a.append(start(9), reply(9, [hidden]))
 main.publish({ key: 'b' })
 assert.equal(a.eventSource.size(), 0)
@@ -89,9 +104,16 @@ b.append(start(1), reply(1, [text('x'.repeat(8191) + '🐱')]), end(1))
 expect(event('UserPromptSubmit', 'dsh:a:9'), active,
   event('UserPromptSubmit', 'dsh:b:1'), event('Stop', 'dsh:b:1', 'x'.repeat(8191)))
 main.publish({ key: undefined })
+assert.equal(b.eventSource.size(), 0)
+b.append(start(2), reply(2, [hidden]), end(2))
+main.publish({ key: undefined })
+main.publish({ key: 'a' })
 main.publish({ key: 'a' })
 a.append(end(7))
 expect(inactive, active)
+visible(true)
+focus(true)
+expect()
 dispose()
 dispose()
 assert.equal(main.size(), 0)
@@ -99,4 +121,42 @@ assert.equal(a.eventSource.size() + b.eventSource.size(), 0)
 focus(false)
 focus(true)
 expect(inactive)
-console.log('PASS current main binding, no history, text-only, no replay, visibility, session switch and dispose')
+
+// No network. Drive the real NDJSON consumer with a synthetic renderer stream.
+async function checkFrames() {
+  let wire
+  const body = new ReadableStream({ start(controller) { wire = controller } })
+  const poses = []
+  const frames = [{ isConnected: true, contentWindow: { postMessage: pose => poses.push(pose.mode) } }]
+  const connect = vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../stream.js'), 'utf8') +
+    '\nconnectGanyu', {
+    window, document, watchGanyu: watch, TextDecoder, AbortController, performance,
+    crypto: require('node:crypto').webcrypto, setInterval, clearInterval, setTimeout, clearTimeout,
+    fetch: async route => route.endsWith('/frames')
+      ? { ok: true, body, headers: { get: () => 'application/x-ndjson' } }
+      : { ok: true, json: async () => ({ ok: true }) },
+  })
+  const release = connect(ctx, frames)
+  const push = async (...rows) => {
+    wire.enqueue(Buffer.from(rows.map(r => JSON.stringify(r) + '\n').join('')))
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const pose = mode => ({type:'dsh-ganyu-voice', mode})
+  try {
+    await push({ type: 'ready' })
+    poses.length = 0
+    focus(false)
+    await push(pose('speaking'))
+    visible(false)
+    await push(pose('thinking'), pose('done'))
+    visible(true)
+    await push(pose('speaking'))
+    focus(true)
+    assert.deepEqual(poses, ['speaking', 'done', 'speaking'])
+  } finally {
+    release()
+    wire.close()
+  }
+}
+checkFrames().then(() => console.log('PASS main binding, background finals, restored frames, no history, no replay, child/tool filtering, switch and dispose'))
+  .catch(error => { console.error(error); process.exitCode = 1 })

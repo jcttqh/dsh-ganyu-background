@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from controller import Controller
-from sources import Harness, LIMIT, Tail, limited, parse_codex
+from sources import Harness, LIMIT, LocalEvents, Tail, limited, parse_codex
 
 
 def wait_for(predicate, timeout=3):
@@ -97,6 +97,7 @@ class MemoryEngine:
         self.resume = threading.Event()
         self.cancelled = threading.Event()
         self.calls = []
+        self.callbacks = []
         self.warmed = False
         self.delay = self.fail = False
 
@@ -105,6 +106,7 @@ class MemoryEngine:
             self.warmed = True
             return
         self.calls.append(phrase)
+        self.callbacks.append(emit)
         if self.delay:
             self.delay = False
             self.started.set()
@@ -132,45 +134,126 @@ class ControllerTests(unittest.TestCase):
         self.c.set_meter(False)
         wait_for(lambda: self.c.ready)
 
-    def test_focus_and_epoch(self):
+    def test_background_playback_and_visual_focus(self):
         c, link = self.c, self.link
-        c.local.append(("Stop", "old", "后台。"))
+        c.local.append(("Stop", "a", "后台。"))
         c.tick("none")
-        c.local.append(("Stop", "old", "后台。"))
-        c.tick("codex")
-        self.assertEqual(self.audio.generation, 0)
-        link.send("Focus", active=True)
-        link.send("Stop", turn="discard", text="未选中。")
-        c.tick("codex")
-        c.tick("harness")
-        self.assertEqual(self.audio.generation, 0)
-        first_view = c.view
-        link.send("UserPromptSubmit", turn="a")
-        self.assertEqual(c.tick("harness")["mode"], "thinking")
-        link.send("Stop", turn="a", text="你好，今天好吗？")
-        c.tick("harness")
         wait_for(lambda: self.audio.finished == [1])
+        c.local.append(("Stop", "a", "重复。"))
+        link.send("Focus", active=True)
+        for owner in ["codex", "harness", "none", "codex", "none"]:
+            self.assertEqual(c.tick(owner)["mode"], "speaking")
+            self.assertIn("Codex 朗读中", c.status())
+            self.assertEqual(c.reading, ("codex", "a"))
+            self.assertEqual(self.audio.generation, 1)
+        link.send("Stop", turn="a", text="你好，今天好吗？")
+        c.tick("codex")
+        wait_for(lambda: self.audio.finished == [1, 2])
         frame = c.tick("harness")
+        first_view = c.view
         self.assertEqual(frame["mode"], "speaking")
         self.assertEqual(frame["mood"], "warm")
         self.assertEqual(frame["mouth"], .65)
         self.assertTrue(frame["question"])
-        self.assertEqual(c.played, 1)
+        self.assertEqual(c.played, 2)
         self.assertEqual(c.first, 42)
         self.assertNotIn("text", link.latest)
         self.assertNotIn("turn", link.latest)
         link.send("Stop", turn="a", text="重复。")
-        c.tick("harness")
-        self.assertEqual(self.audio.generation, 1)
+        for owner in ["codex", "none", "harness"]:
+            c.tick(owner)
+            self.assertEqual(self.audio.generation, 2)
+            self.assertIn("Harness 朗读中", c.status())
         link.send("Focus", active=True)
         self.assertEqual(c.tick("harness")["mouth"], 0)
         self.assertNotEqual(first_view, c.view)
         self.assertTrue(self.audio.done)
         link.send("Focus", active=False)
-        link.send("Stop", turn="b", text="隐藏。")
+        link.send("Stop", turn="b", text="未绑定。")
         c.tick("harness")
         self.assertEqual(c.view, 0)
-        self.assertEqual(self.engine.calls, ["你好，今天好吗？"])
+        self.assertEqual(self.engine.calls, ["后台。", "你好，今天好吗？"])
+
+    def test_controls_only_cancel_their_source(self):
+        c, link = self.c, self.link
+        link.send("Focus", active=True)
+        c.local.append(("Stop", "a", "甲。"))
+        c.tick("harness")
+        wait_for(lambda: self.audio.playing)
+        link.send("UserPromptSubmit", turn="q")
+        link.send("Interrupt", turn="q")
+        link.send("Stop", turn="filtered", text="~~~\ncode\n~~~")
+        link.send("Stop", turn="blank", text="   ")
+        self.assertEqual(c.tick("none")["mode"], "speaking")
+        self.assertEqual(c.reading, ("codex", "a"))
+        link.send("Focus", active=False)
+        c.tick("none")
+        link.send("Focus", active=True)
+        link.send("UserPromptSubmit", turn="b")
+        c.tick("harness")
+        self.assertEqual(c.reading, ("codex", "a"))
+        link.send("Stop", turn="b", text="乙。")
+        c.tick("none")
+        wait_for(lambda: self.audio.playing)
+        c.local.extend([("UserPromptSubmit", "c", ""), ("Interrupt", "c", ""),
+                        ("Stop", "d", ""), ("Stop", "e", "<think>ignore</think>")])
+        self.assertEqual(c.tick("codex")["mode"], "speaking")
+        self.assertEqual(c.reading, ("harness", "b"))
+        # Rebinding Codex from its own UI must not stop Harness.
+        path = self.root / "rollout-rebind.jsonl"
+        path.touch()
+        self.assertTrue(c.bind(path))
+        self.assertTrue(self.audio.playing)
+        link.send("UserPromptSubmit", turn="f")
+        self.assertEqual(c.tick("none")["mode"], "thinking")
+        self.assertTrue(self.audio.done)
+        link.send("Stop", turn="f", text="丙。")
+        c.tick("codex")
+        wait_for(lambda: self.audio.playing)
+        link.send("Interrupt", turn="f")
+        c.tick("none")
+        self.assertTrue(self.audio.done)
+        self.assertEqual(self.engine.calls, ["甲。", "乙。", "丙。"])
+
+    def test_parallel_pending_turns_and_no_replay(self):
+        c, link = self.c, self.link
+        link.send("Focus", active=True)
+        link.send("UserPromptSubmit", turn="1")
+        c.local.append(("UserPromptSubmit", "1", ""))
+        c.tick("none")
+        link.send("Stop", turn="1", text="第一句。")
+        c.tick("codex")
+        wait_for(lambda: self.audio.finished == [1])
+        self.assertEqual(c.reading, ("harness", "1"))
+        c.local.append(("Stop", "1", "第二句。"))
+        c.tick("harness")
+        wait_for(lambda: self.audio.finished == [1, 2])
+        link.send("Stop", turn="1", text="重复。")
+        link.send("Interrupt", turn="1")
+        c.tick("none")
+        self.assertEqual(c.reading, ("codex", "1"))
+        self.assertEqual(self.engine.calls, ["第一句。", "第二句。"])
+
+    def test_same_tick_order_both_directions(self):
+        c, link = self.c, self.link
+        link.send("Focus", active=True)
+        # A late Codex event must win even if the UI drains the socket first.
+        link.send("Stop", turn="h1", text="甲。")
+        c.local.append(("Stop", "c1", "乙。"))
+        c.tick("harness")
+        self.assertEqual(c.reading, ("codex", "c1"))
+        wait_for(lambda: self.audio.playing)
+        # And the inverse order, without any foreground window.
+        c.local.append(("Stop", "c2", "丙。"))
+        link.send("Stop", turn="h2", text="丁。")
+        c.tick("none")
+        self.assertEqual(c.reading, ("harness", "h2"))
+        wait_for(lambda: self.audio.playing)
+        self.assertEqual(self.engine.calls[-1], "丁。")
+        link.send("Focus", active=False)
+        c.tick("codex")
+        self.assertIsNone(c.reading)
+        self.assertTrue(self.audio.done)
 
     def test_switch_during_generation(self):
         c = self.c
@@ -179,15 +262,19 @@ class ControllerTests(unittest.TestCase):
         c.tick("codex")
         self.assertTrue(self.engine.started.wait(2))
         self.link.send("Focus", active=True)
+        for owner in ("none", "harness", "codex"):
+            c.tick(owner)
+            self.assertEqual(c.reading, ("codex", "same"))
         self.link.send("Stop", turn="same", text="新的内容。")
         c.tick("harness")
         self.engine.resume.set()
         wait_for(lambda: self.audio.finished == [2])
         self.assertTrue(self.engine.cancelled.is_set())
+        self.engine.callbacks[0]((99,))
         self.assertEqual(self.audio.chunks, [(2, (2,))])
         self.assertEqual(c.tick("harness")["mode"], "speaking")
-        self.assertEqual(c.tick("none")["mode"], "idle")
-        self.assertTrue(self.audio.done)
+        self.assertEqual(c.tick("none")["mode"], "speaking")
+        self.assertFalse(self.audio.done)
         c.tick("harness")
         self.assertEqual(self.audio.generation, 2)
 
@@ -214,10 +301,10 @@ class ControllerTests(unittest.TestCase):
 
     def test_mute_preview_and_output_error(self):
         c = self.c
-        c.preview()
-        c.tick("codex")
+        c.tick("none")
         c.set_muted(True)
         c.preview()
+        c.tick("codex")
         c.local.append(("Stop", "muted", "静音。"))
         c.tick("codex")
         c.set_muted(False)
@@ -277,6 +364,39 @@ class ControllerTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
+    def test_two_producers_during_queue_drain(self):
+        link, local = MemoryLink(), LocalEvents()
+        link.send("Focus", active=True)
+        # A strict alternating handoff makes the expected global order known
+        # regardless of which producer is scheduled during each UI drain.
+        gates = [threading.Event(), threading.Event()]
+        gates[0].set()
+        # Stay below the socket's defensive limit even on a busy runner
+        # that schedules both writers to completion before the first drain.
+        count = 80
+
+        def producer(parity):
+            for n in range(parity, count, 2):
+                if not gates[parity].wait(2):
+                    return
+                gates[parity].clear()
+                if parity:
+                    link.send("Stop", turn=str(n), text="test")
+                else:
+                    local.append(("Stop", str(n), "test"))
+                gates[1 - parity].set()
+
+        workers = [threading.Thread(target=producer, args=(i,)) for i in (0, 1)]
+        for thread in workers:
+            thread.start()
+        seen = []
+        while any(thread.is_alive() for thread in workers):
+            seen.extend(local.take(link)[1])
+            time.sleep(0)
+        seen.extend(local.take(link)[1])
+        self.assertEqual([(source, int(event[1])) for source, event in seen],
+                         [("harness" if i % 2 else "codex", i) for i in range(count)])
+
     def test_framing_with_simulated_peer(self):
         # Exercise the same receive loop on Windows without opening a listener.
         link = MemoryLink()

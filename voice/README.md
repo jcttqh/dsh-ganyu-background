@@ -1,6 +1,6 @@
 # 甘雨本地语音
 
-同一台 Windows 电脑上的 Codex 和 DeepSeek Harness 共用一个托盘助手和一个语音工作进程。Codex 使用悬浮角色，Harness 使用仓库根目录的背景插件。只有前台对话朗读新完成的回复。切走窗口、切换 Harness 主会话或发出新问题都会停止当前朗读。语音与动作在本机处理，不为表情增加模型请求。
+同一台 Windows 电脑上的 Codex 和 DeepSeek Harness 共用一个托盘助手和一个语音工作进程。Codex 使用悬浮角色，Harness 使用仓库根目录的背景插件。Codex 和 Harness 都能在后台朗读新完成的回复。后到的可朗读回复会立即打断当前内容，被打断的句子不再续读。切窗口或最小化不影响播放。在同一端提交新问题会停止该端的朗读，另一端只在回复完成后才接管。切换 Harness 主会话会停止原会话的朗读。语音与动作在本机处理，不为表情增加模型请求。
 
 **在 Mac 上使用**　请看 [Mac 本地版安装与自检](./mac/README.md)。以下恢复步骤适用于 Windows。
 
@@ -42,7 +42,7 @@ node voice/prepare-avatar.mjs
 
 右击甘雨托盘图标可以试说、切换音质、静音或关闭开销面板。双击停止当前朗读。托盘「退出并停用」可关闭自动启动。测试某一端时先选择「试说一句」，十秒内切到目标窗口。
 
-本机 `status.json` 的 `voiceOwner` 指示当前朗读权，`harnessConnected` 反映插件连接，`harnessFrames` 统计动作帧，`voicePanel.worker` 是语音工作进程编号。两个客户端切换时编号应保持不变。`visible` 只表示 Codex 悬浮层。`hq/metrics.json` 中的 `speaker` 为 `fixed` 表明已加载固定参考。长回复经过本地过滤，最多朗读 640 字符，私密场合请先静音。
+本机 `status.json` 的 `voiceOwner` 指示正在合成或播放的回复来源，空闲时为 none。harnessBound 表示主会话已绑定，即使 harnessFocused 为 false 也能朗读，`harnessConnected` 反映插件连接，`harnessFrames` 统计动作帧，`voicePanel.worker` 是语音工作进程编号。两个客户端切换时编号应保持不变。`visible` 只表示 Codex 悬浮层。`hq/metrics.json` 中的 `speaker` 为 `fixed` 表明已加载固定参考。长回复经过本地过滤，最多朗读 640 字符，私密场合请先静音。
 
 ## 回归测试
 

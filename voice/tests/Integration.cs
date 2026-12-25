@@ -107,8 +107,8 @@ namespace GanyuChat {
                     Check(!actor.Voice.Busy,"duplicate");
                     Send("Stop","b","不应触发",true);
                     Send("UserPromptSubmit","c");
-                    Send("Stop","c","这段话在后台不应该朗读。",false,false);
-                    Check(!actor.Voice.Busy && actor.Waiting,"hidden");
+                    Send("Stop","c","这段话在后台也能朗读。",false,false);
+                    Check(actor.Voice.Busy && !actor.Waiting,"background start");
                     Pump(250);
                     Check(actor.Voice.Busy,"foreground");
                     Send("UserPromptSubmit","d");
@@ -120,7 +120,7 @@ namespace GanyuChat {
                     actor.Muted=true;
                     Send("Stop","e","你好吗？");
                     Check(!actor.Voice.Busy && actor.Mode=="done","mute");
-                    Console.WriteLine("PASS live tail, no backlog, partial lines, scope, relay, thinking, speech, mouth, nod, duplicate, foreign, hidden/resume, interrupt, mute. frames="+animated);
+                    Console.WriteLine("PASS live tail, no backlog, partial lines, scope, relay, thinking, speech, mouth, nod, duplicate, foreign, background, interrupt, mute. frames="+animated);
                 }
                 return 0;
             } catch(Exception ex) {Console.Error.WriteLine("FAIL "+ex.Message);return 1;}
