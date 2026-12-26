@@ -54,20 +54,14 @@
 - `prefers-reduced-motion: reduce` 时不转发指针、不自动点「一键演示」，角色只保留页面自身的待机（眨眼/呼吸也会按原页逻辑关闭）。换成你自己的动画时也建议尊重该设置。
 - 当前内置的是「甘雨 · 五官联动版 2.8」试穿页动画；原极光演示在 `background-aurora.html`。
 
-## 在另一台电脑安装（GitHub 私有仓库）
+## 在另一台电脑安装（GitHub 仓库）
 
 1. 在那台电脑用 GitHub Desktop 克隆本仓库（或用 GitHub 网页上的 Download ZIP 下载解压）。
 2. 打开 DSH → 左侧「插件」→「添加插件」→ 选择本地目录 → 选中仓库根目录（有 `package.json` 这一层）。
 3. 启用「聊天动态背景」即可。
 
-或者用 DSH 命令行（需能访问这个私有仓库）：
+或者用 DSH 命令行：
 
 ```powershell
 dsh plugin --profile desktop add github:jcttqh/dsh-ganyu-background
 ```
-
-## 许可与使用范围
-
-本仓库是个人私有用途。其中「甘雨 · 五官联动版 2.8」试穿页素材来自提供的 ZIP，其《使用说明》写明
-「此版本用于个人非商业试穿。使用的是你提供的图片，未额外取得角色和原画的商用或分发许可」。
-请勿把这个仓库公开或再分发其中素材。

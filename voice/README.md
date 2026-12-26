@@ -10,13 +10,13 @@
 
 | 内容 | 路径与恢复方式 |
 |---|---|
-| 甘雨 RVC v2 音色及检索索引 | `rvc/model/ys_ganyu.pth` 和 `ys_ganyu.index` 已随私有仓库保存 |
+| 甘雨 RVC v2 音色及检索索引 | `rvc/model/ys_ganyu.pth` 和 `ys_ganyu.index` 已随仓库保存 |
 | 固定原始声线 | `hq/voice_lock.safetensors` 保存了本地合成示例的说话人嵌入、参考语音码和对应短句 |
 | 高音质合成 | `hq/` 中的 Qwen3-TTS 1.7B Base、CUDA 加速与流式处理代码。通用模型由恢复工具按固定版本获取 |
 | 变声、播放与动作 | `rvc/` 及根目录 C# 源码、渲染器、测试。通用 ONNX 由恢复工具获取，VRM 从插件自带的背景中提取 |
 | Harness 插件 | 上一级目录的 `index.js`、`events.js`、`stream.js`、`client.template.js`、`background.html` 和 `client.js` |
 
-请维持仓库私有。角色、原画和音色包按个人用途保管。仓库不包含用户会话文件、登录信息、实时状态、Windows 程序二进制或安装后的依赖。主模型与通用声学模型另需约 5.1 GB 下载空间，安装依赖时还需留出 PyTorch 及其解压空间。
+仓库不包含用户会话文件、登录信息、实时状态、Windows 程序二进制或安装后的依赖。主模型与通用声学模型另需约 5.1 GB 下载空间，安装依赖时还需留出 PyTorch 及其解压空间。
 
 ## 更新已安装的甘雨模型
 
