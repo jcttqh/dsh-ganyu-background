@@ -11,6 +11,7 @@
 *.part
 status.json
 settings.txt
+/game-processes.txt
 hooks.json
 **/metrics.json
 __pycache__/

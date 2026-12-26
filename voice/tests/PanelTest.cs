@@ -15,12 +15,12 @@ namespace GanyuChat {
                 if(args.Length==0)image.SetPixel(168,168,Color.White);
                 var sample=new VoiceMeter.Snapshot{Pid=1,Ram=3627470848L,Vram=7360692224L,Cpu=0,Gpu=0};
                 int i=0;
-                foreach(var item in new[]{245,145,195,315,245,145,146,245}){
-                    double scale=new[]{1.5,1.5,1.0,1.25,1.0,1.0,1.75,2.0}[i];
-                    string state=new[]{"standby","playing","loading","starting","muted","playing","error","playing"}[i];
+                foreach(var item in new[]{245,145,195,315,245,145,146,245,195}){
+                    double scale=new[]{1.5,1.5,1.0,1.25,1.0,1.0,1.75,2.0,1.5}[i];
+                    string state=new[]{"standby","playing","loading","starting","muted","playing","error","playing","paused"}[i];
                     int d=(int)Math.Round(item*scale);
                     int ms=i==0?646:i==1?431:i==5?1236:i==7?499:0;
-                    var data=i==3?new VoiceMeter.Snapshot():i==0?sample:
+                    var data=state=="paused"?null:i==3?new VoiceMeter.Snapshot():i==0?sample:
                         new VoiceMeter.Snapshot{Vram=7360692224L,Ram=3627470848L,Gpu=53.61,Cpu=4.12};
                     var area=new Rectangle(1200-d,(int)(91*scale),d,d);
                     layer.Placement=area;

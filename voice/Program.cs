@@ -14,6 +14,7 @@ namespace GanyuChat {
         readonly Layer layer=new Layer();
         readonly VoiceMeter meter=new VoiceMeter();
         readonly VoicePanel panel=new VoicePanel();
+        readonly GameWatch games=new GameWatch();
         VoiceMeter.Snapshot reading;
         int voicePid, playedAtStart;
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
@@ -22,7 +23,7 @@ namespace GanyuChat {
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly JavaScriptSerializer json=new JavaScriptSerializer();
         readonly ToolStripMenuItem state=new ToolStripMenuItem("正在加载甘雨…");
-        ToolStripMenuItem mute, hide, high,fit,quality,hq,standard,voiceInfo,showStats;
+        ToolStripMenuItem mute, hide, high,fit,quality,hq,voiceInfo,showStats,autoGame;
         Icon icon;
         Bitmap frame;
         bool hidden,changed,disposed;
@@ -34,15 +35,20 @@ namespace GanyuChat {
             state.Enabled=false;
             menu.Items.Add(state);
             menu.Items.Add(new ToolStripSeparator());
-            Item("试说一句",delegate { hidden=false;hide.Checked=false;previewUntil=clock.ElapsedMilliseconds+10000; });
+            Item("试说一句",delegate { if(actor.Voice.GameMode)return;hidden=false;hide.Checked=false;previewUntil=clock.ElapsedMilliseconds+10000; });
             Item("停止这次朗读",delegate {previewUntil=0;actor.Cancel();});
             quality=new ToolStripMenuItem("音质");
-            hq=new ToolStripMenuItem("高音质");
-            standard=new ToolStripMenuItem("标准（旧版）");
+            hq=new ToolStripMenuItem("仅高音质");
             voiceInfo=new ToolStripMenuItem("正在加载语音…"){Enabled=false};
-            quality.DropDownItems.AddRange(new ToolStripItem[]{hq,standard,new ToolStripSeparator(),voiceInfo});
-            hq.Click+=delegate {SetQuality("hq");};
-            standard.Click+=delegate {SetQuality("standard");};
+            autoGame=new ToolStripMenuItem("游戏时暂停语音并释放显存"){Checked=true};
+            autoGame.Click+=delegate {
+                autoGame.Checked=!autoGame.Checked;
+                UpdateGameMode(clock.ElapsedMilliseconds);
+                RefreshQuality();
+                Save();
+            };
+            quality.DropDownItems.AddRange(new ToolStripItem[]{hq,new ToolStripSeparator(),autoGame,voiceInfo});
+            hq.Click+=delegate {actor.SelectQuality("hq");RefreshQuality();};
             menu.Items.Add(quality);
             mute=Item("静音",delegate {
                 mute.Checked=actor.Muted=!actor.Muted;
@@ -52,12 +58,14 @@ namespace GanyuChat {
             });
             hide=Item("隐藏甘雨",delegate {
                 hide.Checked=hidden=!hidden;if(hidden){actor.Cancel();previewUntil=0;}
+                else if(!actor.Muted)actor.Voice.Prepare();
             });
             showStats=Item("头顶显示语音开销",delegate {showStats.Checked=!showStats.Checked;Save();});
             showStats.Checked=true;
             high=Item("移至右上方",delegate { high.Checked=layer.High=!layer.High;Save(); });
             fit=Item("窄窗口自动缩小和淡化",delegate { fit.Checked=layer.AutoFit=!layer.AutoFit;Save(); });
             Load();
+            UpdateGameMode(clock.ElapsedMilliseconds);
             if(!actor.Muted)actor.Voice.Prepare();
             RefreshQuality();
             fit.Checked=layer.AutoFit;
@@ -84,19 +92,21 @@ namespace GanyuChat {
             menu.Items.Add(item);
             return item;
         }
-        void SetQuality(string value){
-            actor.SelectQuality(value);
-            RefreshQuality();
-            Save();
+        void UpdateGameMode(long now){
+            games.Poll(now,autoGame.Checked);
+            if(games.Active==actor.Voice.GameMode)return;
+            previewUntil=0;
+            actor.Disabled=hidden;
+            actor.SetGameMode(games.Active);
         }
         void RefreshQuality(){
             var v=actor.Voice;
-            hq.Checked=v.Selected=="hq";
-            standard.Checked=!hq.Checked;
-            quality.Text=v.Fallback?"音质 · 已回退标准":hq.Checked?"音质 · 高音质":"音质 · 标准";
-            hq.Text=v.Fallback?"重试高音质":"高音质";
-            voiceInfo.Text=v.State=="error"?"语音不可用，点击音质选项重试":
-                v.Fallback?"高音质不可用，已切换为标准甘雨":
+            hq.Enabled=v.State=="error";
+            hq.Checked=!hq.Enabled;
+            hq.Text=hq.Enabled?"重试高音质":"仅高音质";
+            quality.Text=v.GameMode?"音质 · 游戏暂停中":"音质 · 高音质";
+            voiceInfo.Text=v.State=="error"?"高音质不可用，已停止朗读":
+                v.GameMode?(games.CoolingDown?"等待恢复高音质":"语音进程已关闭"):
                 v.State=="starting"?"正在预热高音质模型…":
                 v.State=="draining"?"正在丢弃上次合成结果":
                 v.State=="loading"?"正在合成语音…":
@@ -126,14 +136,14 @@ namespace GanyuChat {
                     layer.DesiredWidth=d;layer.OpacityPct=a;
                     layer.High=high.Checked=p[2]=="1";actor.Muted=mute.Checked=p[3]=="1";
                     if(p.Length>4)layer.AutoFit=p[4]=="1";
-                    if(p.Length>5 && p[5]=="standard")actor.Voice.Select("standard");
                     if(p.Length>6)showStats.Checked=p[6]!="0";
+                    if(p.Length>7)autoGame.Checked=p[7]!="0";
                 }
             }catch{}
         }
         void Save(){
             changed=true;
-            try{ File.WriteAllLines("settings.txt",new[]{Convert.ToString(layer.DesiredWidth),Convert.ToString(layer.OpacityPct),layer.High?"1":"0",actor.Muted?"1":"0",layer.AutoFit?"1":"0",actor.Voice.Selected,showStats.Checked?"1":"0"}); }catch{}
+            try{ File.WriteAllLines("settings.txt",new[]{Convert.ToString(layer.DesiredWidth),Convert.ToString(layer.OpacityPct),layer.High?"1":"0",actor.Muted?"1":"0",layer.AutoFit?"1":"0",actor.Voice.Selected,showStats.Checked?"1":"0",autoGame.Checked?"1":"0"}); }catch{}
         }
         object UpdateStats(bool foreground,bool inHarness) {
             var v=actor.Voice;
@@ -147,7 +157,7 @@ namespace GanyuChat {
                 if(!active)return null;
             }
             reading=meter.Latest;
-            string state=actor.Muted?"muted":v.State;
+            string state=actor.Muted || (inHarness && v.GameMode)?"muted":v.State;
             int ms=worker>0 && v.Played>playedAtStart?v.FirstAudioMs:0;
             if(inHarness)return new {enabled=true,state=state,firstMs=ms,
                 ramBytes=reading==null?null:reading.Ram,vramBytes=reading==null?null:reading.Vram,
@@ -161,6 +171,7 @@ namespace GanyuChat {
         }
         void Tick(){
             long now=clock.ElapsedMilliseconds;
+            UpdateGameMode(now);
             bool foreground=!hidden && layer.Locate();
             bool inHarness=!hidden && layer.HarnessForeground && harness.Focus!=0;
             if(!foreground) layer.Conceal();
@@ -188,6 +199,7 @@ namespace GanyuChat {
             var v=actor.Voice;
             key+="-"+v.Selected+"-"+v.Actual+"-"+v.State+"-"+v.Reason+"-"+v.Fallback+"-"+actor.Muted+"-"+hidden;
             key+="-"+showStats.Checked+"-"+layer.PanelHit;
+            key+="-"+autoGame.Checked+"-"+v.GameMode+"-"+games.Active+"-"+games.CoolingDown;
             key+="-"+actor.Owner+"-"+harness.Connected+"-"+harness.Focus+"-"+harness.Count+"-"+harness.Connects+"-"+actor.Input.Local.Version;
             if(key!=lastKey || now-lastReport>(actor.Mode=="speaking"?500:reading!=null?1000:10000)){
                 RefreshQuality();
@@ -198,7 +210,7 @@ namespace GanyuChat {
                     inHarness?"已连接 DeepSeek Harness":actor.Input.Local.Status=="ready"?"已连接当前对话":"等待对话事件";
                 if(actor.Owner=="codex")message+=" · Codex";
                 if(actor.Owner=="harness")message+=" · Harness";
-                if(v.Fallback && v.Actual=="standard")message+=" · 标准回退";
+                if(v.GameMode)message=games.CoolingDown?"等待恢复高音质":"游戏中 · 语音已暂停";
                 tray.Text=state.Text="甘雨 · "+message;
                 Report(key,now);
             }
@@ -216,6 +228,7 @@ namespace GanyuChat {
                     x=r.Left,y=r.Top,width=r.Width,opacity=layer.ActualOpacity,pipe=actor.Input.Status,
                     received=actor.Input.Count,lastEvent=actor.Last,mode=actor.Mode,speech=actor.Voice.Status,played=actor.Voice.Played,
                     voiceSelected=actor.Voice.Selected,voiceActual=actor.Voice.Actual,voiceState=actor.Voice.State,
+                    gameAuto=autoGame.Checked,gameMode=actor.Voice.GameMode,gameCoolingDown=games.CoolingDown,
                     voiceOwner=actor.Owner,voicePolicy="latest-reply",harnessConnected=harness.Connected,
                     harnessBound=harness.Focus!=0,harnessFocused=layer.HarnessForeground && harness.Focus!=0,
                     harnessConnects=harness.Connects,harnessFocusChanges=harness.FocusChanges,

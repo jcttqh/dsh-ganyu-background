@@ -26,7 +26,7 @@ Windows 托盘助手单独加载本地模型。退出助手，将 `voice/甘雨-
 
 ## 在另一台 Windows 电脑恢复
 
-需要 Windows x64、.NET Framework 4.8、CPython 3.13 x64、Node.js 20 或更高版本、Chrome 或 Edge，以及兼容 CUDA 12.8 的 NVIDIA 驱动。标准回退使用 Windows 中文语音。以下 PowerShell 命令从仓库根目录执行。若使用指定解释器，请将 `py -3.13` 替换为该解释器，并在启动时给 `start.ps1` 传入 `-Python`。
+需要 Windows x64、.NET Framework 4.8、CPython 3.13 x64、Node.js 20 或更高版本、Chrome 或 Edge，以及兼容 CUDA 12.8 的 NVIDIA 驱动。以下 PowerShell 命令从仓库根目录执行。若使用指定解释器，请将 `py -3.13` 替换为该解释器，并在启动时给 `start.ps1` 传入 `-Python`。
 
 ```powershell
 py -3.13 -I -B .\voice\restore_models.py --fetch
@@ -60,9 +60,22 @@ New-Item -ItemType File -Path .\voice\codex-follow.local.flag -Force | Out-Null
 - 助手通过系统自带的 SQLite 组件只读查询当前账户在 `%USERPROFILE%\.codex` 中的桌面导航记录和所选对话的本地路径。桌面端存储格式变化、远程会话或没有本地记录时，自动跟随可能不可用。助手会暂停 Codex 朗读，保留 Harness 连接。
 - 在 `voice/status.json` 中，`codexMode` 为 `follow` 表示启用跟随。`codexChanges` 统计本次启动以来的选择变化，`session` 为 `ready` 表示已接入对话，`waiting` 表示等待本地对话，`route-unavailable` 表示暂时无法读取桌面导航记录。
 
+## 游戏时暂停语音并释放显存
+
+Windows 托盘助手只使用高音质语音。若高音质启动或合成失败，甘雨会停止朗读。可以在托盘「音质」中选择「重试高音质」。已安装旧版的用户可以先退出托盘助手，拉取更新后在仓库根目录运行 `.\voice\build.ps1` 和 `.\voice\start.ps1`。此次更新无需重新下载模型。
+
+「音质」中的「游戏时暂停语音并释放显存」默认开启，同时作用于 Codex 和 Harness。
+
+- 助手在首次预热前和运行期间检查本机进程名与 Steam 运行标记。检测到游戏会立即中止朗读、清空队列并关闭语音进程。切回桌面仍保持暂停。
+- 连续约 8 秒没有检测到游戏时开始预热高音质模型。游戏期间收到的回复不会补读。手动静音或隐藏时，等到重新启用语音才预热。
+- 默认识别 FC 27、EA 反作弊启动器和大多数 Steam 游戏。已排除 OBS、Wallpaper Engine、SteamVR 及部分公共组件。其他 Steam 工具也可能被识别为游戏。
+- 其他游戏可将 [示例名单](./game-processes.example.txt) 复制为同目录的 `game-processes.txt`，每行填写一个游戏进程名，保存后自动生效。不要填写常驻的游戏平台进程。个人名单由 Git 忽略。
+
+本机 `voice/status.json` 中的 `gameAuto` 表示自动开关，`gameMode` 表示暂停中，`gameCoolingDown` 表示正在等待退出确认。暂停期间 `voiceState` 为 `paused`，`voiceActual` 为 `none`，`voicePanel.worker` 为 0。
+
 ## 日常使用与诊断
 
-右击甘雨托盘图标可以试说、切换音质、静音或关闭开销面板。双击停止当前朗读。托盘「退出并停用」可关闭自动启动。测试某一端时先选择「试说一句」，十秒内切到目标窗口。
+右击甘雨托盘图标可以试说、静音或关闭开销面板。双击停止当前朗读。托盘「退出并停用」可关闭自动启动。测试某一端时先选择「试说一句」，十秒内切到目标窗口。
 
 本机 `status.json` 的 `voiceOwner` 指示正在合成或播放的回复来源，空闲时为 none。harnessBound 表示主会话已绑定，即使 harnessFocused 为 false 也能朗读，`harnessConnected` 反映插件连接，`harnessFrames` 统计动作帧，`voicePanel.worker` 是语音工作进程编号。两个客户端切换时编号应保持不变。`visible` 只表示 Codex 悬浮层。`hq/metrics.json` 中的 `speaker` 为 `fixed` 表明已加载固定参考。长回复经过本地过滤，最多朗读 640 字符，私密场合请先静音。
 
@@ -76,6 +89,7 @@ New-Item -ItemType File -Path .\voice\codex-follow.local.flag -Force | Out-Null
 node voice/harness/events-test.cjs
 node voice/harness/host-test.mjs
 node voice/harness/test-ganyu-speech.mjs
+.\voice\GameModeTest.exe
 .\voice\Integration.exe
 node voice/tests/follow-test.cjs
 node voice/harness/route-test.mjs

@@ -42,6 +42,11 @@ namespace GanyuChat {
             Result="stopped";
             Set("idle","neutral");
         }
+        public void SetGameMode(bool enabled){
+            if(Voice.GameMode==enabled)return;
+            if(enabled)Cancel();
+            Voice.SetGameMode(enabled,!Muted&&!Disabled);
+        }
         public void SelectQuality(string quality){
             if(quality==Voice.Selected && !Voice.Fallback && Voice.State!="error")return;
             Cancel();
@@ -76,6 +81,7 @@ namespace GanyuChat {
                 if(active[source]==key)return;
                 Mark(active[source]);
                 active[source]=key;
+                if(Voice.GameMode)return;
                 // Only a prompt from the speaker's own chat can interrupt it.
                 if(owner!=0 && owner!=source)return;
                 Cancel();
@@ -88,6 +94,7 @@ namespace GanyuChat {
             if(e.type!="Stop" || (active[source]!=null && active[source]!=key))return;
             Mark(key);
             active[source]=null;
+            if(Voice.GameMode){Result="game_paused";return;}
             if(Disabled || e.Arrival<=lastSpoken)return;
             string[] sentences;
             string mood="neutral";
@@ -109,6 +116,7 @@ namespace GanyuChat {
             Set("thinking",mood);
         }
         public void Preview() {
+            if(Voice.GameMode)return;
             Cancel();
             Origin="preview";
             if(!Muted) {

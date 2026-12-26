@@ -36,10 +36,12 @@ namespace GanyuChat
         public string Selected { get; private set; }
         public bool Fallback { get; private set; }
         public string Reason { get; private set; }
+        public bool GameMode { get; private set; }
         string Engine { get { return Fallback ? "standard" : Selected; } }
         public string Actual { get { return voice == null || !voice.Running ? "none" : Engine; } }
         public string State {
             get {
+                if (GameMode) return "paused";
                 if (Status == "error" || Status == "playing") return Status;
                 if (voice != null && !voice.Running) return "error";
                 if (voice != null && !voice.Ready && Engine == "hq") return "starting";
@@ -53,9 +55,10 @@ namespace GanyuChat
         public string Status { get; private set; }
         public int Played { get; private set; }
 
+        // Desktop playback is HQ only. No alternate worker is configured,
+        // even when startup or synthesis fails.
         public Speech(bool silent)
-            : this(silent, Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hq", "main.py"),
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rvc", "main.py")) { }
+            : this(silent, Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hq", "main.py"), null) { }
 
         // Test-only single-engine constructor for the original silent protocol checks.
         internal Speech(bool silent, string scriptPath)
@@ -75,6 +78,7 @@ namespace GanyuChat
         public void Select(string quality)
         {
             if (disposed || (quality != "hq" && quality != "standard")) return;
+            if (quality == "standard" && standardPath == null) return;
             if (Selected == quality && !Fallback && State != "error") return;
             Stop();
             CloseVoice();
@@ -83,9 +87,22 @@ namespace GanyuChat
             Fallback = false;
         }
 
+        // Game pause owns the whole lifetime of the voice worker. Cancel
+        // queued and in-flight speech so nothing will play retroactively.
+        public void SetGameMode(bool enabled, bool prepare)
+        {
+            if (disposed || GameMode == enabled) return;
+            GameMode = enabled;
+            Stop();
+            CloseVoice();
+            Reason = "none";
+            Fallback = false;
+            if (!enabled && prepare) Prepare();
+        }
+
         public void Prepare()
         {
-            if (disposed || voice != null) return;
+            if (disposed || GameMode || voice != null) return;
             voice = new Voice(Engine == "hq" ? hqPath : standardPath);
             try { if (voice.Open()) return; }
             catch { }
@@ -94,7 +111,7 @@ namespace GanyuChat
 
         public void Start(string[] sentences)
         {
-            if (disposed) return;
+            if (disposed || GameMode) return;
             Stop();
             FirstAudioMs = -1;
             Underruns = 0;
@@ -266,7 +283,7 @@ namespace GanyuChat
         {
             Reason = Engine + "_" + cause;
             CloseVoice();
-            if (Engine == "hq")
+            if (Engine == "hq" && standardPath != null)
             {
                 Fallback = true;
                 Prepare();

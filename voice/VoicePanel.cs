@@ -50,6 +50,7 @@ namespace GanyuChat {
                 case "playing":return "正在朗读";
                 case "draining":return "语音切换";
                 case "muted":return "已静音";
+                case "paused":return "游戏中";
                 case "error":return "语音异常";
                 case "idle":return "未启动";
                 default:return "语音待机";
@@ -87,7 +88,7 @@ namespace GanyuChat {
             }
             public void Header(string state,int ms,float w,bool compact){
                 var color=state=="error"?Color.FromArgb(255,153,151):
-                  state=="muted"||state=="idle"?Muted:
+                  state=="muted"||state=="idle"||state=="paused"?Muted:
                   state=="starting"||state=="loading"?Color.FromArgb(255,212,140):
                   state=="playing"?Color.FromArgb(119,247,211):Color.FromArgb(151,214,255);
                 float y=compact?14f:15f;
