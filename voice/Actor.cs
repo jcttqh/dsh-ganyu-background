@@ -24,11 +24,11 @@ namespace GanyuChat {
         string reading;
         string[] pending;
         long since,next,lastSpoken;
-        int owner,view,binding;
+        int owner,view,binding,codexVersion;
         public string Owner {get{return owner==Codex?"codex":owner==Harness?"harness":"none";}}
-        public Actor(bool silent,string testSession=null,Speech testVoice=null){
+        public Actor(bool silent,string testSession=null,Speech testVoice=null,Func<string> selection=null){
             Voice=testVoice??new Speech(silent);
-            Input=new Bridge(silent,testSession);
+            Input=new Bridge(silent,testSession,selection);
         }
         void Set(string mode,string mood){
             Mode=mode;Mood=mood;since=clock.ElapsedMilliseconds;
@@ -56,8 +56,12 @@ namespace GanyuChat {
         }
         void Handle(MessageEvent e){
             int source=e.source=="harness"?Harness:Codex;
+            if(source==Codex && Input.Local!=null && Input.Local.Automatic &&
+                (e.Version!=codexVersion || e.Version!=Input.Local.Version || e.session==null ||
+                 e.session!=Input.Local.Selected))return;
             if(e.type=="Stop" && String.IsNullOrWhiteSpace(e.text))return;
-            string key=String.IsNullOrEmpty(e.turn)?active[source]:source+"/"+e.turn;
+            string scope=source==Codex && Input.Local!=null && Input.Local.Automatic?e.session+"/":"";
+            string key=String.IsNullOrEmpty(e.turn)?active[source]:source+"/"+scope+e.turn;
             if(e.type=="Interrupt" && key==null && owner==source)key=reading;
             if(key==null)return;
             if(e.type=="Interrupt"){
@@ -115,6 +119,13 @@ namespace GanyuChat {
         // The visible window chooses a renderer. An accepted reply owns audio
         // until it finishes or is superseded, even with both windows minimized.
         public void Route(bool codex,bool harness,HarnessLink link,object meter,bool preview) {
+            int selected=Input.Local==null?0:Input.Local.Version;
+            if(selected!=codexVersion){
+                bool pendingCodex=active[Codex]!=null;
+                active[Codex]=null;
+                if(owner==Codex || (pendingCodex && owner==0 && Mode=="thinking" && active[Harness]==null))Cancel();
+                codexVersion=selected;
+            }
             int bound=link==null?0:link.Focus;
             if(bound!=binding){
                 Mark(active[Harness]);active[Harness]=null;

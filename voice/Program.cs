@@ -188,7 +188,7 @@ namespace GanyuChat {
             var v=actor.Voice;
             key+="-"+v.Selected+"-"+v.Actual+"-"+v.State+"-"+v.Reason+"-"+v.Fallback+"-"+actor.Muted+"-"+hidden;
             key+="-"+showStats.Checked+"-"+layer.PanelHit;
-            key+="-"+actor.Owner+"-"+harness.Connected+"-"+harness.Focus+"-"+harness.Count+"-"+harness.Connects;
+            key+="-"+actor.Owner+"-"+harness.Connected+"-"+harness.Focus+"-"+harness.Count+"-"+harness.Connects+"-"+actor.Input.Local.Version;
             if(key!=lastKey || now-lastReport>(actor.Mode=="speaking"?500:reading!=null?1000:10000)){
                 RefreshQuality();
                 string message=actor.Render.Status=="retry"?"渲染重试中":actor.Render.Status!="ready"?"加载中":
@@ -227,6 +227,8 @@ namespace GanyuChat {
                         worker=voicePid,ramBytes=snapshot==null?null:snapshot.Ram,vramBytes=snapshot==null?null:snapshot.Vram,
                         cpuPercent=snapshot==null?null:snapshot.Cpu,gpuPercent=snapshot==null?null:snapshot.Gpu},
                     session=actor.Input.Local.Status,localEvents=actor.Input.Local.Count,source=actor.Origin,result=actor.Result,
+                    codexMode=actor.Input.Local.Automatic?"follow":SessionEvents.CurrentPath==null?"unbound":"pinned",
+                    codexChanges=actor.Input.Local.Version,
                     talkFrames=actor.TalkFrames,mouthFrames=actor.MouthFrames,
                     muted=actor.Muted
                 };

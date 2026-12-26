@@ -42,7 +42,23 @@ node voice/prepare-avatar.mjs
 - 若已有原电脑的运行目录，可以把第一步的 `--fetch` 换成 `--from-dir '原来的 Ganyu-Chat 目录'`。两种方式只补齐缺失文件，不覆盖校验失败的已有文件。无参数运行只做本地校验。旧 VoiceDesign 模型仅在显式增加 `--design` 时恢复，固定声线日常运行用不到它。
 - [依赖清单和检查办法](./deps/README.md) 分开锁定 CPU 与 CUDA 依赖。检查完再启动。首次启动会预热模型，托盘进入就绪后再试音。
 - **Harness** 选择仓库根目录安装或启用「聊天动态背景」。先启动一次托盘助手，再切入主对话。若希望插件代为启动已启用的助手，给 Harness 进程设置 `GANYU_CHAT_HOME` 为包含 Ganyu.exe 的绝对路径，`GANYU_PYTHON` 为解释器绝对路径。非默认 Node 安装可给托盘进程指定 `GANYU_NODE`。未设置助手路径时保留原电脑的安装位置。
-- **Codex** 在此目录新建仅本地的 `codex-session.local.txt`，只写对应对话的 `rollout-…-UUID.jsonl` 绝对路径，或通过 `start.ps1 -Session '该文件的完整路径'` 指定。默认不绑定任何对话，不扫描其他会话。绑定后只接收本次启动后的新事件。可选的 `hook.cjs` 与事件监听按轮次去重，使用钩子时可额外指定 `GANYU_CODEX_PROJECT`。仓库不代为安装全局钩子。
+- **Codex** 默认不监听对话。可按下节开启自动跟随，或在 `voice/codex-session.local.txt` 中填入单个 `rollout-…-UUID.jsonl` 的绝对路径来固定对话。固定模式也支持 `start.ps1 -Session '该文件的完整路径'` 和环境变量 `GANYU_CODEX_SESSION`。可选的 `hook.cjs` 与文件监听按轮次去重，项目目录可通过 `GANYU_CODEX_PROJECT` 指定。无需安装全局钩子。
+
+## 自动跟随 Codex 对话
+
+适用于 Windows 上的 Codex 桌面端本地对话。首次使用先按上方说明准备依赖和模型。若助手正在运行，请先从托盘退出，再在仓库根目录执行以下 PowerShell 命令。
+
+```powershell
+.\voice\build.ps1
+New-Item -ItemType File -Path .\voice\codex-follow.local.flag -Force | Out-Null
+.\voice\start.ps1
+```
+
+这个开关只在本机生效，重启后仍然保留。开启期间会忽略固定会话路径。要恢复固定模式，退出助手后将 `voice/codex-follow.local.flag` 改名为 `codex-follow.local.off`，再启动助手即可。
+
+- 选择另一条 Codex 对话会停止上条对话的朗读并清空待播内容。只接收切换后完成的最终回复，跳过历史记录和子任务。切换到其他应用不会主动解除绑定。切换 Codex 对话不会打断 Harness 的朗读。
+- 助手通过系统自带的 SQLite 组件只读查询当前账户在 `%USERPROFILE%\.codex` 中的桌面导航记录和所选对话的本地路径。桌面端存储格式变化、远程会话或没有本地记录时，自动跟随可能不可用。助手会暂停 Codex 朗读，保留 Harness 连接。
+- 在 `voice/status.json` 中，`codexMode` 为 `follow` 表示启用跟随。`codexChanges` 统计本次启动以来的选择变化，`session` 为 `ready` 表示已接入对话，`waiting` 表示等待本地对话，`route-unavailable` 表示暂时无法读取桌面导航记录。
 
 ## 日常使用与诊断
 
@@ -54,11 +70,14 @@ node voice/prepare-avatar.mjs
 
 以下脚本在完成 Node 依赖安装、VRM 提取和 C# 编译后运行。测试使用隔离的会话和模拟语音或仓库试听文件，无需调用聊天服务。
 
+自动跟随测试使用 Node.js 22.13 或以上版本的 `node:sqlite` 构造临时数据。正常运行助手不需要该模块。
+
 ```powershell
 node voice/harness/events-test.cjs
 node voice/harness/host-test.mjs
 node voice/harness/test-ganyu-speech.mjs
 .\voice\Integration.exe
+node voice/tests/follow-test.cjs
 node voice/harness/route-test.mjs
 node voice/harness/route-test.mjs --sample
 node voice/harness/listen.mjs

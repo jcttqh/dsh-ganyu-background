@@ -14,20 +14,25 @@ function boundThread() {
       path.win32.basename(p))?.[1].toLowerCase()
   } catch {}
 }
-const thread = boundThread() || (test ? 'unbound' : null)
+const follow = fs.existsSync(path.join(__dirname,'codex-follow.local.flag'))
+const thread = follow ? 'desktop-v1' : boundThread() || (test ? 'unbound' : null)
 const pipe = '\\\\.\\pipe\\GanyuChat-' + thread + (test ? '-test' : '')
 const normal = p => path.resolve(p.replace(/^\\\\\?\\(?=[a-z]:\\)/i,'')).toLowerCase()
 const project = normal(path.resolve(!test && process.env.GANYU_CODEX_PROJECT || path.resolve(__dirname,'..')))
 function packet(e) {
-  if (!thread || !e || e.session_id !== thread || typeof e.cwd !== 'string' ||
+  if (!thread || !e || typeof e.cwd !== 'string' ||
       normal(e.cwd) !== project || e.agent_id || e.parent_thread_id) return
+  const session = e.session_id
+  if (follow && !test) {
+    if (typeof session !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(session)) return
+  } else if (session !== thread) return
   const type = e.hook_event_name
   if (!['Stop','UserPromptSubmit','Interrupt'].includes(type)) return
   const turn = String(e.turn_id || '')
   if (!/^[a-zA-Z0-9_.:-]{0,128}$/.test(turn)) return
   const text = type === 'Stop' && typeof e.last_assistant_message === 'string' ?
     e.last_assistant_message.slice(0,32768) : ''
-  return JSON.stringify({type, turn, text}) + '\n'
+  return JSON.stringify({type, turn, text, session:session.toLowerCase()}) + '\n'
 }
 function send(line, attempt = 0) {
   const s = net.connect(pipe)

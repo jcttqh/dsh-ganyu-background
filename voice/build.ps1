@@ -4,6 +4,7 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     $shared = @('/nologo','/codepage:65001','/optimize+','/platform:x64','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll','/reference:System.Windows.Forms.dll','Actor.cs','Bridge.cs','Reply.cs','Speech.cs','SessionEvents.cs','HarnessLink.cs')
+    $shared+='CodexRoute.cs'
     & $compiler /target:winexe "/out:$OutputName" @shared Layer.cs VoiceMeter.cs VoicePanel.cs Program.cs
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
     if (Test-Path -LiteralPath tests/Integration.cs) {
@@ -13,5 +14,9 @@ try {
     if (Test-Path -LiteralPath tests/RouteTest.cs) {
         & $compiler /target:exe /out:RouteTest.exe @shared 'tests\RouteTest.cs'
         if ($LASTEXITCODE -ne 0) { throw 'Routing test build failed' }
+    }
+    if (Test-Path -LiteralPath tests/FollowTest.cs) {
+        & $compiler /target:exe /out:FollowTest.exe @shared 'tests\FollowTest.cs'
+        if ($LASTEXITCODE -ne 0) { throw 'Follow test build failed' }
     }
 } finally { Pop-Location }

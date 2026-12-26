@@ -10,8 +10,10 @@ namespace GanyuChat {
     // Consume only new top-level turn boundaries from this one locally stored conversation.
     // There is no shell invocation, network request, file write, historical replay or scan.
     internal sealed class SessionEvents : IDisposable {
-        // Opt in to one local conversation. Never enumerate the user's sessions.
-        internal static readonly string CurrentPath=ConfiguredFile();
+        // Explicit auto mode; without the local flag retain the existing pinned mode.
+        internal static readonly bool Follow=File.Exists(Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory,"codex-follow.local.flag"));
+        internal static readonly string CurrentPath=Follow?null:ConfiguredFile();
         internal static string ThreadId {
             get {return CurrentPath==null ? "unbound" :
                 Path.GetFileNameWithoutExtension(CurrentPath).Substring(Path.GetFileNameWithoutExtension(CurrentPath).Length-36).ToLowerInvariant();}
@@ -31,18 +33,60 @@ namespace GanyuChat {
             @"^\{""timestamp"":""[^""]{1,48}"",(?:""ordinal"":\d+,)?""type"":""event_msg"",""payload"":\{""type"":""(task_started|task_complete|turn_aborted)""",
             RegexOptions.CultureInvariant);
         static readonly UTF8Encoding utf8=new UTF8Encoding(false,true);
-        readonly string path;
+        string path;
+        readonly Func<string> select;
+        public bool Automatic {get{return select!=null;}}
+        public volatile int Version;
+        public volatile string Selected;
+        long refreshAt;
+        readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
         readonly Action<MessageEvent> offer;
         readonly Thread thread;
         readonly ManualResetEvent shutdown=new ManualResetEvent(false);
         public volatile string Status="starting";
         public int Count;
-        public SessionEvents(string file,Action<MessageEvent> publish){
-            if(String.IsNullOrEmpty(file)){Status="unbound";return;}
-            path=file;
+        public SessionEvents(string file,Action<MessageEvent> publish,Func<string> selection=null){
+            select=selection;
+            if(!Automatic && String.IsNullOrEmpty(file)){Status="unbound";return;}
+            path=Automatic?null:file;
             offer=publish;
             thread=new Thread(Watch){IsBackground=true,Name="Ganyu current conversation"};
             thread.Start();
+        }
+        // A switch invalidates events already queued from the previous file,
+        // even when the user quickly visits A, B and A again.
+        bool Refresh(bool force=false){
+            if(!Automatic||(!force && clock.ElapsedMilliseconds<refreshAt))return false;
+            string next=null;
+            try{
+                lock(select)next=select();
+                if(next==null)Status="waiting";
+            }catch(Exception){
+                Status="route-unavailable";
+            }
+            refreshAt=clock.ElapsedMilliseconds+160;
+            if(String.Equals(next,path,StringComparison.OrdinalIgnoreCase))return false;
+            if(next!=null)Status="switching";
+            Selected=null;
+            path=next;
+            Version++; // Only the watcher writes this counter.
+            if(next!=null){
+                string name=Path.GetFileNameWithoutExtension(next);
+                Selected=name.Substring(name.Length-36).ToLowerInvariant();
+            }
+            return true;
+        }
+        public bool Accept(MessageEvent data){
+            if(!Automatic)return true;
+            int v=Version;
+            if(Status!="ready" || Selected==null || data.session!=Selected)return false;
+            // A hook may arrive between two route polls. Confirm the sender
+            // still owns the selected route before it reaches the audio queue.
+            try{
+                lock(select)if(!String.Equals(select(),path,StringComparison.OrdinalIgnoreCase))return false;
+            }catch(Exception){return false;}
+            data.Version=v;
+            return v==Version;
         }
         static string Field(Dictionary<string,object> row,string key){
             object value;
@@ -74,11 +118,14 @@ namespace GanyuChat {
             long offset=-1;
             while(!shutdown.WaitOne(0)){
                 try{
+                    if(Refresh()){offset=-1;n=0;skip=false;}
+                    if(path==null){shutdown.WaitOne(85);continue;}
                     using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,16384,FileOptions.SequentialScan)){
                         if(offset<0 || offset>file.Length){offset=file.Length;n=0;skip=false;}
                         file.Position=offset;
                         Status="ready";
                         while(!shutdown.WaitOne(0)){
+                            if(Refresh()){offset=-1;n=0;skip=false;break;}
                             if(file.Length<offset){offset=file.Length;file.Position=offset;n=0;skip=false;}
                             int count=file.Read(part,0,part.Length);
                             if(count==0){shutdown.WaitOne(45);continue;}
@@ -86,7 +133,13 @@ namespace GanyuChat {
                                 if(part[i]==10){
                                     if(!skip){
                                         var ev=Parse(line,n);
-                                        if(ev!=null){Interlocked.Increment(ref Count);offer(ev);}
+                                        if(ev!=null){
+                                            if(Refresh(true)){offset=-1;n=0;skip=false;break;}
+                                            ev.session=Selected;
+                                            ev.Version=Version;
+                                            Interlocked.Increment(ref Count);
+                                            offer(ev);
+                                        }
                                     }
                                     Array.Clear(line,0,n);
                                     n=0;skip=false;
@@ -98,14 +151,16 @@ namespace GanyuChat {
                                     }
                                 }
                             }
+                            if(offset<0)break;
                             offset+=count;
                         }
                     }
+                    if(offset<0)continue;
                 }catch(FileNotFoundException){Status="missing";}
                 catch(DirectoryNotFoundException){Status="missing";}
                 catch(UnauthorizedAccessException){Status="unavailable";}
                 catch(IOException){Status="retry";}
-                if(shutdown.WaitOne(1000))return;
+                if(shutdown.WaitOne(Automatic?180:1000))return;
             }
         }
         public void Dispose(){shutdown.Set();if(thread==null||thread.Join(1000))shutdown.Dispose();}

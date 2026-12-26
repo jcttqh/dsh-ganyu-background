@@ -18,9 +18,11 @@ namespace GanyuChat {
         public string turn{get;set;}
         public string text{get;set;}
         public string source{get;set;}
+        public string session{get;set;}
+        internal int Version;
     }
     internal sealed class Bridge : IDisposable {
-        public static readonly string Name="GanyuChat-"+SessionEvents.ThreadId;
+        public static readonly string Name="GanyuChat-"+(SessionEvents.Follow?"desktop-v1":SessionEvents.ThreadId);
         public readonly ConcurrentQueue<MessageEvent> Events=new ConcurrentQueue<MessageEvent>();
         public volatile string Status="starting";
         public readonly SessionEvents Local;
@@ -28,10 +30,12 @@ namespace GanyuChat {
         readonly string address;
         volatile bool closed;
         NamedPipeServerStream server;
-        public Bridge(bool test,string testSession=null) {
+        public Bridge(bool test,string testSession=null,Func<string> selection=null) {
             address=Name+(test?"-test":"");
-            if(!test || testSession!=null) Local=new SessionEvents(test?testSession:SessionEvents.CurrentPath,Enqueue);
-            if(!test && SessionEvents.CurrentPath==null){Status="unbound";return;}
+            if(!test && SessionEvents.Follow)selection=new CodexRoute().SelectedFile;
+            if(!test || testSession!=null || selection!=null)
+                Local=new SessionEvents(test?testSession:SessionEvents.CurrentPath,Enqueue,selection);
+            if(!test && selection==null && SessionEvents.CurrentPath==null){Status="unbound";return;}
             new Thread(Listen){IsBackground=true}.Start();
         }
         void Enqueue(MessageEvent data){
@@ -64,7 +68,7 @@ namespace GanyuChat {
                             var data=json.Deserialize<MessageEvent>(Encoding.UTF8.GetString(buffer,0,used));
                             if(data!=null && (data.type=="Stop"||data.type=="UserPromptSubmit"||data.type=="Interrupt") && Events.Count<16){
                                 data.source="hook";
-                                Enqueue(data);
+                                if(Local==null || Local.Accept(data))Enqueue(data);
                             }
                             break;
                         }
