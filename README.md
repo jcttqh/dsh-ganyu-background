@@ -5,7 +5,7 @@
 
 ## 甘雨朗读
 
-[Windows 本地语音](./voice/README.md)　·　[Mac 安装和自检](./voice/mac/README.md)　·　[离线试听页](./voice/试听/05-甘雨联动试听.html)
+[Windows 本地语音](./voice/README.md)　·　[Mac 安装和自检](./voice/mac/README.md)
 
 **Windows 自动跟随**　[开启 Codex 对话跟随](./voice/README.md#自动跟随-codex-对话)后，切换本地对话会停止上一条 Codex 朗读，只读新对话随后完成的回复。Harness 仍独立跟随自己的主会话。
 
