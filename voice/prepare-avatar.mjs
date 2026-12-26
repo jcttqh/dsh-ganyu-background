@@ -8,8 +8,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 const htmlPath = join(here, '..', 'background.html')
 const folder = join(here, '甘雨-五官联动版')
 const target = join(folder, '甘雨.vrm')
-const size = 16067960
-const sha256 = '8246123fc67d9c0c1caf6803fb52b241a82702c119cd96638173e4cecffe7a30'
+const size = 15954216
+const sha256 = '22717caa10b6b94ca27f0455d4780c69e4f89b9bf039226e2d16c96996fb89c9'
 const matches = data => data.length === size && createHash('sha256').update(data).digest('hex') === sha256
 
 function extract(html) {
