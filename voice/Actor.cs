@@ -26,7 +26,9 @@ namespace GanyuChat {
         long since,next,lastSpoken;
         int owner,view,binding,codexVersion;
         public string Owner {get{return owner==Codex?"codex":owner==Harness?"harness":"none";}}
-        public Actor(bool silent,string testSession=null,Speech testVoice=null,Func<string> selection=null){
+        bool greetingPending;
+        public Actor(bool silent,string testSession=null,Speech testVoice=null,Func<string> selection=null,bool greetOnReady=false){
+            greetingPending=greetOnReady;
             Voice=testVoice??new Speech(silent);
             Input=new Bridge(silent,testSession,selection);
         }
@@ -115,6 +117,18 @@ namespace GanyuChat {
             Result="preparing";
             Set("thinking",mood);
         }
+        void GreetWhenReady(){
+            if(!greetingPending)return;
+            // A real reply or manual preview takes precedence over the startup cue.
+            if(Voice.Played!=0 || pending!=null){greetingPending=false;return;}
+            if(Muted || Disabled || Voice.GameMode || Voice.Busy || Mode!="idle" ||
+               Voice.State!="standby" || Voice.Actual!="hq")return;
+            greetingPending=false;
+            Origin="startup";
+            Result="preparing";
+            pending=new[]{"你好呀，我是甘雨。我已经准备好了。"};
+            Set("thinking","warm");
+        }
         public void Preview() {
             if(Voice.GameMode)return;
             Cancel();
@@ -150,6 +164,7 @@ namespace GanyuChat {
             foreach(var message in batch)Handle(message);
             batch.Clear();
             if(preview && target!=0)Preview();
+            GreetWhenReady();
             Advance(target!=0,target>0?link:null,meter);
         }
         public void Step(bool visible) {

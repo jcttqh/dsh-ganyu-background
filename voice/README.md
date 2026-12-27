@@ -56,6 +56,8 @@ New-Item -ItemType File -Path .\voice\codex-follow.local.flag -Force | Out-Null
 
 这个开关只在本机生效，重启后仍然保留。开启期间会忽略固定会话路径。要恢复固定模式，退出助手后将 `voice/codex-follow.local.flag` 改名为 `codex-follow.local.off`，再启动助手即可。
 
+新建本地对话时，如果 Codex 仍显示临时编号，助手会通过当前登录账号的绑定记录查找正式对话。绑定尚未建立时，助手会等待，不会根据最近活动猜测要朗读的对话。绑定完成后只朗读后续回复。
+
 - 选择另一条 Codex 对话会停止上条对话的朗读并清空待播内容。只接收切换后完成的最终回复，跳过历史记录和子任务。切换到其他应用不会主动解除绑定。切换 Codex 对话不会打断 Harness 的朗读。
 - 助手通过系统自带的 SQLite 组件只读查询当前账户在 `%USERPROFILE%\.codex` 中的桌面导航记录和所选对话的本地路径。桌面端存储格式变化、远程会话或没有本地记录时，自动跟随可能不可用。助手会暂停 Codex 朗读，保留 Harness 连接。
 - 在 `voice/status.json` 中，`codexMode` 为 `follow` 表示启用跟随。`codexChanges` 统计本次启动以来的选择变化，`session` 为 `ready` 表示已接入对话，`waiting` 表示等待本地对话，`route-unavailable` 表示暂时无法读取桌面导航记录。
@@ -74,6 +76,8 @@ Windows 托盘助手只使用高音质语音。若高音质启动或合成失败
 本机 `voice/status.json` 中的 `gameAuto` 表示自动开关，`gameMode` 表示暂停中，`gameCoolingDown` 表示正在等待退出确认。暂停期间 `voiceState` 为 `paused`，`voiceActual` 为 `none`，`voicePanel.worker` 为 0。
 
 ## 日常使用与诊断
+
+**启动问候**　每次启动 Windows 托盘助手，高音质语音首次就绪后，甘雨会说一次“你好呀，我是甘雨。我已经准备好了。”静音、隐藏或游戏暂停时会等待。如果正常回复或手动试音先开始，助手会跳过这次问候。切换对话或重新预热不会重复问候。
 
 右击甘雨托盘图标可以试说、静音或关闭开销面板。双击停止当前朗读。托盘「退出并停用」可关闭自动启动。测试某一端时先选择「试说一句」，十秒内切到目标窗口。
 

@@ -13,7 +13,7 @@ namespace GanyuChat {
         readonly string settings, index, sessions;
         readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=16384,RecursionLimit=8};
         static readonly Regex local=new Regex(
-            @"^/local/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/?(?:[?#].*)?$",
+            @"^/local/(?:(client-new-thread)(?::|%3a))?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/?(?:[?#].*)?$",
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
 
         internal CodexRoute(string home=null) {
@@ -23,7 +23,7 @@ namespace GanyuChat {
             sessions=Path.GetFullPath(Path.Combine(home,"sessions"))+Path.DirectorySeparatorChar;
         }
         internal string SelectedFile(){
-            string route;
+            string id;
             using(var db=new Reader(settings)){
                 var account=db.One("SELECT value FROM settings WHERE scope='global' AND key='electron-renderer-content-owner'");
                 if(String.IsNullOrEmpty(account))return null;
@@ -35,11 +35,23 @@ namespace GanyuChat {
                 object field;
                 var row=json.Deserialize<Dictionary<string,object>>(raw);
                 if(row==null||!row.TryGetValue("route",out field))return null;
-                route=field as string;
+                var match=local.Match(field as string??"");
+                if(!match.Success)return null;
+                id=match.Groups[2].Value.ToLowerInvariant();
+                if(match.Groups[1].Success){
+                    // A provisional local route may precede creation of the thread.
+                    // Resolve only its exact binding in this desktop account.
+                    var map=db.One("SELECT value FROM settings WHERE scope=? AND key='client-thread-bindings-v1'",
+                                   "electron-owner-atoms:"+owner);
+                    if(String.IsNullOrEmpty(map))return null;
+                    var reader=new JavaScriptSerializer{MaxJsonLength=2097152,RecursionLimit=5};
+                    var bindings=reader.Deserialize<Dictionary<string,object>>(map);
+                    Guid real;
+                    if(bindings==null || !bindings.TryGetValue("client-new-thread:"+id,out field) ||
+                       !Guid.TryParseExact(field as string,"D",out real))return null;
+                    id=real.ToString("D");
+                }
             }
-            var match=local.Match(route??"");
-            if(!match.Success)return null;
-            string id=match.Groups[1].Value.ToLowerInvariant();
             string file;
             using(var db=new Reader(index)){
                 file=db.One("SELECT rollout_path FROM threads WHERE id=? AND archived=0 AND source='vscode' "+

@@ -116,7 +116,29 @@ namespace GanyuChat
                 Wait(a.Voice, () => a.Voice.Played == 1);
                 Check(a.Voice.Actual == "hq", "fresh reply after game");
             }
-            Console.WriteLine("PASS game detection, grace period, full pause, HQ-only restore and silent failure");
+            using(var a=new Actor(true,null,new Speech(true,hq,null),greetOnReady:true)){
+                a.SetGameMode(true);
+                a.Step(false);
+                Paused(a.Voice);
+                a.SetGameMode(false);
+                Wait(a.Voice,()=>a.Voice.State=="standby");
+                a.Muted=true;
+                a.Step(false);
+                Check(!a.Voice.Busy,"no greeting while muted");
+                a.Muted=false;a.Disabled=true;
+                a.Step(false);
+                Check(!a.Voice.Busy,"no greeting while hidden");
+                a.Disabled=false;
+                a.Step(false);
+                Check(a.Origin=="startup" && a.Voice.Busy,"startup greeting");
+                Wait(a.Voice,()=>!a.Voice.Busy);
+                a.SetGameMode(true);
+                a.SetGameMode(false);
+                Wait(a.Voice,()=>a.Voice.State=="standby");
+                a.Step(false);
+                Check(!a.Voice.Busy && a.Voice.Played==1,"no repeat after rewarm");
+            }
+            Console.WriteLine("PASS game pause, HQ restore, silent failure and one startup greeting");
         }
     }
 }

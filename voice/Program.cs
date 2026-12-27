@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace GanyuChat {
     internal sealed class Desktop : ApplicationContext {
-        readonly Actor actor=new Actor(false);
+        readonly Actor actor=new Actor(false,greetOnReady:true);
         readonly HarnessLink harness=new HarnessLink();
         readonly Layer layer=new Layer();
         readonly VoiceMeter meter=new VoiceMeter();
