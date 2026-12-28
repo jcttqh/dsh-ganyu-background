@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace GanyuChat {
     internal sealed class Desktop : ApplicationContext {
-        readonly Actor actor=new Actor(false,greetOnReady:true);
+        readonly Actor actor;
         readonly HarnessLink harness=new HarnessLink();
         readonly Layer layer=new Layer();
         readonly VoiceMeter meter=new VoiceMeter();
@@ -23,7 +23,7 @@ namespace GanyuChat {
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly JavaScriptSerializer json=new JavaScriptSerializer();
         readonly ToolStripMenuItem state=new ToolStripMenuItem("正在加载甘雨…");
-        ToolStripMenuItem mute, hide, high,fit,quality,hq,voiceInfo,showStats,autoGame;
+        ToolStripMenuItem mute, hide, high,fit,quality,hq,voiceInfo,showStats,autoGame,dot;
         Icon icon;
         Bitmap frame;
         bool hidden,changed,disposed;
@@ -31,7 +31,8 @@ namespace GanyuChat {
         string lastKey="";
         Rectangle old;
         const string enabled="enabled.flag";
-        public Desktop() {
+        public Desktop(bool resume=false) {
+            actor=new Actor(false,greetOnReady:!resume);
             state.Enabled=false;
             menu.Items.Add(state);
             menu.Items.Add(new ToolStripSeparator());
@@ -50,6 +51,13 @@ namespace GanyuChat {
             quality.DropDownItems.AddRange(new ToolStripItem[]{hq,new ToolStripSeparator(),autoGame,voiceInfo});
             hq.Click+=delegate {actor.SelectQuality("hq");RefreshQuality();};
             menu.Items.Add(quality);
+            dot=Item("朗读 Dot 普通聊天",delegate {
+                dot.Checked=!dot.Checked;
+                actor.Input.Local.DotEnabled=dot.Checked;
+                if(!dot.Checked && actor.Owner=="dot")actor.Cancel();
+                Save();
+            });
+            dot.Checked=true;
             mute=Item("静音",delegate {
                 mute.Checked=actor.Muted=!actor.Muted;
                 if(actor.Muted)actor.Cancel();
@@ -65,6 +73,7 @@ namespace GanyuChat {
             high=Item("移至右上方",delegate { high.Checked=layer.High=!layer.High;Save(); });
             fit=Item("窄窗口自动缩小和淡化",delegate { fit.Checked=layer.AutoFit=!layer.AutoFit;Save(); });
             Load();
+            actor.Input.Local.DotEnabled=dot.Checked;
             UpdateGameMode(clock.ElapsedMilliseconds);
             if(!actor.Muted)actor.Voice.Prepare();
             RefreshQuality();
@@ -138,12 +147,13 @@ namespace GanyuChat {
                     if(p.Length>4)layer.AutoFit=p[4]=="1";
                     if(p.Length>6)showStats.Checked=p[6]!="0";
                     if(p.Length>7)autoGame.Checked=p[7]!="0";
+                    if(p.Length>8)dot.Checked=p[8]!="0";
                 }
             }catch{}
         }
         void Save(){
             changed=true;
-            try{ File.WriteAllLines("settings.txt",new[]{Convert.ToString(layer.DesiredWidth),Convert.ToString(layer.OpacityPct),layer.High?"1":"0",actor.Muted?"1":"0",layer.AutoFit?"1":"0",actor.Voice.Selected,showStats.Checked?"1":"0",autoGame.Checked?"1":"0"}); }catch{}
+            try{ File.WriteAllLines("settings.txt",new[]{Convert.ToString(layer.DesiredWidth),Convert.ToString(layer.OpacityPct),layer.High?"1":"0",actor.Muted?"1":"0",layer.AutoFit?"1":"0",actor.Voice.Selected,showStats.Checked?"1":"0",autoGame.Checked?"1":"0",dot.Checked?"1":"0"}); }catch{}
         }
         object UpdateStats(bool foreground,bool inHarness) {
             var v=actor.Voice;
@@ -201,14 +211,20 @@ namespace GanyuChat {
             key+="-"+showStats.Checked+"-"+layer.PanelHit;
             key+="-"+autoGame.Checked+"-"+v.GameMode+"-"+games.Active+"-"+games.CoolingDown;
             key+="-"+actor.Owner+"-"+harness.Connected+"-"+harness.Focus+"-"+harness.Count+"-"+harness.Connects+"-"+actor.Input.Local.Version;
+            string dotState=actor.Input.Local.DotState;
+            key+="-"+dot.Checked+"-"+dotState+"-"+actor.Input.Local.DotCount+"-"+actor.Input.Local.DotContinuations;
             if(key!=lastKey || now-lastReport>(actor.Mode=="speaking"?500:reading!=null?1000:10000)){
                 RefreshQuality();
                 string message=actor.Render.Status=="retry"?"渲染重试中":actor.Render.Status!="ready"?"加载中":
                     hidden?"已隐藏":actor.Muted?"已静音":v.State=="error"?"语音不可用":actor.Mode=="speaking"?"朗读中":
                     v.State=="starting"?"高音质预热中":
-                    actor.Waiting||actor.Voice.Status=="loading"?"语音合成中":actor.Mode=="thinking"?"思考中":
-                    inHarness?"已连接 DeepSeek Harness":actor.Input.Local.Status=="ready"?"已连接当前对话":"等待对话事件";
+                    actor.Waiting||actor.Voice.Status=="loading"?"语音合成中":
+                    dotState=="generating" && actor.Owner=="none"?"Dot 正在回复":actor.Mode=="thinking"?"思考中":
+                    inHarness?"已连接 DeepSeek Harness":dotState=="tracking"?"已连接 Dot 普通聊天":
+                    dotState=="unavailable"?"暂时无法读取 Dot 普通聊天":
+                    actor.Input.Local.Status=="ready"?"已连接当前对话":"等待对话事件";
                 if(actor.Owner=="codex")message+=" · Codex";
+                if(actor.Owner=="dot")message+=" · Dot";
                 if(actor.Owner=="harness")message+=" · Harness";
                 if(v.GameMode)message=games.CoolingDown?"等待恢复高音质":"游戏中 · 语音已暂停";
                 tray.Text=state.Text="甘雨 · "+message;
@@ -242,6 +258,8 @@ namespace GanyuChat {
                     session=actor.Input.Local.Status,localEvents=actor.Input.Local.Count,source=actor.Origin,result=actor.Result,
                     codexMode=actor.Input.Local.Automatic?"follow":SessionEvents.CurrentPath==null?"unbound":"pinned",
                     codexChanges=actor.Input.Local.Version,
+                    dotEnabled=actor.Input.Local.DotEnabled,dotState=actor.Input.Local.DotState,dotEvents=actor.Input.Local.DotCount,
+                    dotContinuations=actor.Input.Local.DotContinuations,
                     talkFrames=actor.TalkFrames,mouthFrames=actor.MouthFrames,
                     muted=actor.Muted
                 };
@@ -273,7 +291,7 @@ namespace GanyuChat {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-                    using(var shell=new Desktop())Application.Run(shell);
+                    using(var shell=new Desktop(Array.IndexOf(args,"--resume")>=0))Application.Run(shell);
                 }catch(Exception ex){
                     try{File.WriteAllText("status.json","{\"error\":\""+ex.GetType().Name+"\",\"method\":\""+ex.TargetSite.Name+"\"}");}catch{}
                 }

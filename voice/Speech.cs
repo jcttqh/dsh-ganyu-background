@@ -116,7 +116,14 @@ namespace GanyuChat
             FirstAudioMs = -1;
             Underruns = 0;
             firstAudio.Restart();
-            if (sentences == null) return;
+            Append(sentences);
+        }
+
+        // Same turn, same stream. Keep the device buffers, mouth clock and
+        // in-flight worker request intact while adding later Dot bubbles.
+        internal void Append(string[] sentences)
+        {
+            if (disposed || GameMode || sentences == null) return;
             foreach (string s in sentences)
                 if (!String.IsNullOrWhiteSpace(s)) queue.Enqueue(s);
             Prefetch();

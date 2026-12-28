@@ -38,6 +38,13 @@ namespace GanyuChat {
         public bool Automatic {get{return select!=null;}}
         public volatile int Version;
         public volatile string Selected;
+        public volatile bool DotEnabled=true;
+        public volatile string DotState="waiting";
+        public int DotCount,DotContinuations;
+        internal Func<DotFrame> ReadDot=DotAccessibility.Snapshot;
+        DotMonitor dot;
+        long sampleAt;
+        int failures;
         long refreshAt;
         readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
         readonly Action<MessageEvent> offer;
@@ -60,17 +67,27 @@ namespace GanyuChat {
             string next=null;
             try{
                 lock(select)next=select();
+                if(!DotEnabled && IsDot(next))next=null;
                 if(next==null)Status="waiting";
             }catch(Exception){
                 Status="route-unavailable";
             }
             refreshAt=clock.ElapsedMilliseconds+160;
+            if(!IsDot(next))DotState=DotEnabled?"waiting":"off";
             if(String.Equals(next,path,StringComparison.OrdinalIgnoreCase))return false;
             if(next!=null)Status="switching";
             Selected=null;
             path=next;
             Version++; // Only the watcher writes this counter.
-            if(next!=null){
+            dot=null;
+            if(IsDot(next)){
+                Selected=next;
+                dot=new DotMonitor();
+                sampleAt=clock.ElapsedMilliseconds+180;
+                failures=0;
+                Status="dot";
+                DotState="waiting";
+            }else if(next!=null){
                 string name=Path.GetFileNameWithoutExtension(next);
                 Selected=name.Substring(name.Length-36).ToLowerInvariant();
             }
@@ -79,7 +96,7 @@ namespace GanyuChat {
         public bool Accept(MessageEvent data){
             if(!Automatic)return true;
             int v=Version;
-            if(Status!="ready" || Selected==null || data.session!=Selected)return false;
+            if(Status!="ready" || Selected==null || IsDot(Selected) || data.session!=Selected)return false;
             // A hook may arrive between two route polls. Confirm the sender
             // still owns the selected route before it reaches the audio queue.
             try{
@@ -110,6 +127,33 @@ namespace GanyuChat {
                     turn=turn,text=text,source="session"};
             }catch{return null;}
         }
+        static bool IsDot(string source){
+            return source!=null && source.StartsWith("dot:",StringComparison.Ordinal);
+        }
+        void WatchDot(){
+            if(!DotEnabled){Refresh(true);return;}
+            if(clock.ElapsedMilliseconds<sampleAt){shutdown.WaitOne(55);return;}
+            MessageEvent message=null;
+            try{
+                var frame=ReadDot();
+                if(!DotEnabled || shutdown.WaitOne(0) || Refresh(true))return;
+                if(frame==null)failures++;else failures=0;
+                message=dot.Update(frame,clock.ElapsedMilliseconds);
+            }catch(Exception){
+                failures++;
+                if(dot!=null)dot.Update(null,clock.ElapsedMilliseconds);
+            }
+            if(dot==null)return;
+            DotState=failures>=3?"unavailable":dot.Generating?"generating":failures==0?"tracking":"waiting";
+            sampleAt=clock.ElapsedMilliseconds+(failures>=3?1000:dot.Generating?200:440);
+            if(message==null || !DotEnabled || shutdown.WaitOne(0) || Refresh(true))return;
+            message.session=Selected;
+            message.Version=Version;
+            if(message.type=="Stop")Interlocked.Increment(ref DotCount);
+            if(message.type=="Continue")Interlocked.Increment(ref DotContinuations);
+            Interlocked.Increment(ref Count);
+            offer(message);
+        }
         void Watch(){
             var part=new byte[16384];
             var line=new byte[512*1024];
@@ -120,6 +164,7 @@ namespace GanyuChat {
                 try{
                     if(Refresh()){offset=-1;n=0;skip=false;}
                     if(path==null){shutdown.WaitOne(85);continue;}
+                    if(dot!=null){WatchDot();continue;}
                     using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,16384,FileOptions.SequentialScan)){
                         if(offset<0 || offset>file.Length){offset=file.Length;n=0;skip=false;}
                         file.Position=offset;

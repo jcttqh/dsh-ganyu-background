@@ -7,7 +7,7 @@ namespace GanyuChat
 {
     internal static class Reply
     {
-        const int Limit = 640;
+        internal const int Limit = 640;
         const int Chunk = 36;
         const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(180);
@@ -75,14 +75,27 @@ namespace GanyuChat
             return output.ToString();
         }
 
-        public static string[] Sentences(string markdown)
+        // Check both versions of the entire line before extracting a suffix.
+        // A secret field must never lose its label through prefix removal.
+        internal static string Expansion(string before,string after)
+        {
+            try
+            {
+                string prefix = Plain(before), full = Plain(after);
+                if (!full.StartsWith(prefix, StringComparison.Ordinal)) return null;
+                return full.Substring(prefix.Length).TrimStart(' ', '。', '，', '！', '？', '.', ',', '!', '?');
+            }
+            catch (RegexMatchTimeoutException) { return null; }
+        }
+
+        public static string[] Sentences(string markdown, int limit = Limit)
         {
             if (String.IsNullOrWhiteSpace(markdown)) return new string[0];
             string s;
             try { s = Plain(markdown); }
             catch (RegexMatchTimeoutException) { return new string[0]; }
             var result = new List<string>();
-            int start = 0, end = Math.Min(s.Length, Limit);
+            int start = 0, end = Math.Min(s.Length, Math.Min(limit, Limit));
             while (start < end)
             {
                 int next = Math.Min(start + Chunk, end);

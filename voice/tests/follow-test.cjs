@@ -19,13 +19,22 @@ try {
   const add=index.prepare("insert or replace into threads values(?,?,?,'vscode','user',null,?,null)")
   add.run(first,path.toNamespacedPath(file(first)),0,null)
   add.run(second,file(second),0,null)
-  const check=(route,expected,run=false)=>{
-    set.run('electron-owner-atoms:demo','desktop-last-route-v1',JSON.stringify({route}))
+  const checkValue=(value,expected,run=false)=>{
+    set.run('electron-owner-atoms:demo','desktop-last-route-v1',JSON.stringify(value))
     const r=spawnSync(path.resolve(__dirname,'../FollowTest.exe'),[home,first,second,expected,...run?['simulate']:[]],
       {stdio:'inherit',timeout:32000,windowsHide:true})
-    if(r.status!==0)throw r.error||new Error('Route test failed for '+route)
+    if(r.status!==0)throw r.error||new Error('Route test failed for '+JSON.stringify(value))
+  }
+  // Both desktop versions must enforce the same thread and path restrictions.
+  const check=(route,expected,run=false)=>{
+    checkValue({route},expected)
+    checkValue(route,expected,run)
   }
   check('/local/'+second,second)
+  checkValue({},'none')
+  checkValue({route:42},'none')
+  checkValue(['/local/'+first],'none')
+  checkValue(null,'none')
   const alias='client-new-thread:'+randomUUID()
   const bind=(owner,value)=>set.run('electron-owner-atoms:'+owner,'client-thread-bindings-v1',JSON.stringify({[alias]:value}))
   bind('other',first)
@@ -51,7 +60,7 @@ try {
   check('/local/'+second,'none')
   add.run(second,file(second),0,null)
   check('/local/'+first,first,true)
-  console.log('PASS signed-in account, local route, unknown/remote/archived/child and path guards')
+  console.log('PASS string and object routes, signed-in account, invalid shapes, unknown/remote/archived/child and path guards')
 }finally{
   settings.close()
   index.close()

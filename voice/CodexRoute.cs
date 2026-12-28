@@ -22,7 +22,20 @@ namespace GanyuChat {
             index=Path.Combine(home,"state_5.sqlite");
             sessions=Path.GetFullPath(Path.Combine(home,"sessions"))+Path.DirectorySeparatorChar;
         }
+        internal string LastRoute {get; private set;}
+        internal string SelectedSource(){
+            var path=SelectedFile();
+            return path??DotKey(LastRoute);
+        }
+        internal static string DotKey(string route){
+            // Dot is a rendered desktop conversation. Never open it as a file
+            // and never turn an arbitrary remote URL into a speech source.
+            if(String.IsNullOrEmpty(route)||!route.StartsWith("/dots/",StringComparison.Ordinal))return null;
+            var match=Regex.Match(route,@"\A/dots/([a-fA-F0-9]{64}~[a-fA-F0-9]{32})/?(?:[?#].*)?\z",RegexOptions.CultureInvariant);
+            return match.Success?"dot:"+match.Groups[1].Value.ToLowerInvariant():null;
+        }
         internal string SelectedFile(){
+            LastRoute=null;
             string id;
             using(var db=new Reader(settings)){
                 var account=db.One("SELECT value FROM settings WHERE scope='global' AND key='electron-renderer-content-owner'");
@@ -32,10 +45,13 @@ namespace GanyuChat {
                 var raw=db.One("SELECT value FROM settings WHERE scope=? AND key='desktop-last-route-v1'",
                                "electron-owner-atoms:"+owner);
                 if(String.IsNullOrEmpty(raw))return null;
-                object field;
-                var row=json.Deserialize<Dictionary<string,object>>(raw);
-                if(row==null||!row.TryGetValue("route",out field))return null;
-                var match=local.Match(field as string??"");
+                // Desktop stores either a JSON string or an object with a route field.
+                // Normalize both forms before applying the same local account checks.
+                object field=json.DeserializeObject(raw);
+                var row=field as Dictionary<string,object>;
+                if(row!=null && !row.TryGetValue("route",out field))return null;
+                LastRoute=field as string;
+                var match=local.Match(LastRoute??"");
                 if(!match.Success)return null;
                 id=match.Groups[2].Value.ToLowerInvariant();
                 if(match.Groups[1].Success){

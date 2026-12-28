@@ -33,15 +33,20 @@ namespace GanyuChat
                 Pump(s, () => s.State == "standby");
                 int worker = s.WorkerId;
                 var clock = Stopwatch.StartNew();
-                s.Start(new[] { "stream？", "single" });
+                s.Start(new[] { "stream？" });
                 Pump(s, () => s.Played == 1);
                 Check(s.FirstAudioMs >= 0 && s.FirstAudioMs < 340, "waited for the last block");
                 Check(s.Mouth > 0.1 && s.Question, "mouth and question at sentence start");
+                int firstAudio = s.FirstAudioMs;
+                s.Append(new[] { "single" });
+                Check(s.Status == "playing" && s.Played == 1 && s.Question && s.Mouth > 0.1,
+                    "append interrupted the streaming sentence");
                 Pump(s, () => s.Played == 2);
                 Check(clock.ElapsedMilliseconds >= 1190 && !s.Question, "one count per sentence and no early mood switch");
                 Pump(s, () => !s.Busy);
                 Check(s.Played == 2 && !s.Fallback && s.Status == "idle" && s.Underruns == 0, "continuous queue");
-                Console.WriteLine("PASS early audio {0} ms, two sentences, no gaps", s.FirstAudioMs);
+                Check(s.WorkerId == worker && s.FirstAudioMs == firstAudio, "append reset the worker or first audio time");
+                Console.WriteLine("PASS early audio {0} ms, mid-stream append, two sentences, no gaps", s.FirstAudioMs);
                 s.Start(new[] { "gap" });
                 Pump(s, () => s.Underruns == 1);
                 Check(s.Busy && s.Played == 3, "inter-block gap");

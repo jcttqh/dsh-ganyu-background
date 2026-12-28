@@ -32,7 +32,7 @@ namespace GanyuChat {
         NamedPipeServerStream server;
         public Bridge(bool test,string testSession=null,Func<string> selection=null) {
             address=Name+(test?"-test":"");
-            if(!test && SessionEvents.Follow)selection=new CodexRoute().SelectedFile;
+            if(!test && SessionEvents.Follow)selection=new CodexRoute().SelectedSource;
             if(!test || testSession!=null || selection!=null)
                 Local=new SessionEvents(test?testSession:SessionEvents.CurrentPath,Enqueue,selection);
             if(!test && selection==null && SessionEvents.CurrentPath==null){Status="unbound";return;}

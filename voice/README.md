@@ -62,6 +62,16 @@ New-Item -ItemType File -Path .\voice\codex-follow.local.flag -Force | Out-Null
 - 助手通过系统自带的 SQLite 组件只读查询当前账户在 `%USERPROFILE%\.codex` 中的桌面导航记录和所选对话的本地路径。桌面端存储格式变化、远程会话或没有本地记录时，自动跟随可能不可用。助手会暂停 Codex 朗读，保留 Harness 连接。
 - 在 `voice/status.json` 中，`codexMode` 为 `follow` 表示启用跟随。`codexChanges` 统计本次启动以来的选择变化，`session` 为 `ready` 表示已接入对话，`waiting` 表示等待本地对话，`route-unavailable` 表示暂时无法读取桌面导航记录。
 
+## Dot 普通聊天
+
+在 Windows 上开启自动跟随后，托盘的「朗读 Dot 普通聊天」默认勾选。可以单独关闭，助手会记住选择。只处理 ChatGPT 桌面应用中当前选中的 Dot 普通聊天。进入已有会话不会补读历史。
+
+助手通过当前账户的桌面导航记录和 Windows 辅助功能接口识别新消息。等输入提示消失、回复操作栏出现且文字稳定后，按顺序朗读同一轮的多个气泡。后到的气泡排在当前语音之后，前一段已播完时也能继续。整轮过滤后最多朗读 640 个字符。切换 Dot 或 Codex 对话、停止朗读、进入游戏暂停模式或由 Harness 新回复接管时，会放弃本轮剩余内容。
+
+建议让最新消息保持可见。滚动到旧消息、同时打开多个桌面窗口、客户端升级改变界面结构时，助手可能跳过无法确认的内容。图片、附件、代码和表格不作为朗读正文。助手不向应用发送输入，不写入聊天正文日志，也不为续读额外调用对话模型。
+
+在 `status.json` 中，`dotState` 的 `tracking` 表示已识别，`generating` 表示等待回复稳定，`waiting` 表示等待进入聊天，`unavailable` 表示暂时无法识别，`off` 表示开关关闭。计数 `dotEvents` 表示首批回复数，`dotContinuations` 表示后续提交的批次数。几个气泡可能合成一批，实际播放还受静音、过滤和游戏模式影响。
+
 ## 游戏时暂停语音并释放显存
 
 Windows 托盘助手只使用高音质语音。若高音质启动或合成失败，甘雨会停止朗读。可以在托盘「音质」中选择「重试高音质」。已安装旧版的用户可以先退出托盘助手，拉取更新后在仓库根目录运行 `.\voice\build.ps1` 和 `.\voice\start.ps1`。此次更新无需重新下载模型。
@@ -94,6 +104,7 @@ node voice/harness/events-test.cjs
 node voice/harness/host-test.mjs
 node voice/harness/test-ganyu-speech.mjs
 .\voice\GameModeTest.exe
+.\voice\DotTest.exe
 .\voice\Integration.exe
 node voice/tests/follow-test.cjs
 node voice/harness/route-test.mjs
