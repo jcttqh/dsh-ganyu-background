@@ -21,12 +21,19 @@ for($i=0;$i -lt 400;$i++){
 }
 for($i=0;$i -lt 40;$i++){ $writer.Write($block) }
 $wav=[Convert]::ToBase64String($memory.ToArray())
+$silent=$memory.ToArray()
+[Array]::Clear($silent,44,$silent.Length-44)
+$silence=[Convert]::ToBase64String($silent)
 $writer.Dispose()
 [Console]::Error.WriteLine('GANYU_READY')
 while ($null -ne ($line=[Console]::ReadLine())) {
     $fields=$line.Split(' ')
     $id=$fields[0]
     $text=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($fields[1]))
+    if($text -eq 'silent'){
+        [Console]::Out.WriteLine("$id $silence")
+        continue
+    }
     if($text -ne 'single'){
         [Console]::Out.WriteLine("$id +$wav")
         if($text -eq 'gap'){ Start-Sleep -Milliseconds 640 }else{ Start-Sleep -Milliseconds 185 }

@@ -13,6 +13,30 @@ namespace GanyuChat {
         public bool Muted, Disabled=false;
         public string Origin="none",Result="idle";
         public long MouthFrames=0,TalkFrames=0;
+        internal int DotQueued,DotStarted,DotFinished,DotVoiced,DotLips;
+        internal string DotResult="none";
+        int startQueued,startPlayed,startFinished,startVoiced,startLips;
+        internal object DotReport(){
+            var s=Input.Local;
+            int enqueued=DotQueued-startQueued,played=DotStarted-startPlayed;
+            int finished=DotFinished-startFinished,signal=DotVoiced-startVoiced;
+            // Retain counters from the last selected room when the user
+            // returns to Codex. Never store room identifiers or chat text.
+            string outcome=s.ViewSamples==0?"no-view":
+                s.ViewTurns==0?(s.ViewUnconfirmed>0?"unconfirmed":"no-new-turn"):
+                DotResult=="cancelled" || DotResult=="error" || DotResult=="waiting" ||
+                DotResult=="muted" || DotResult=="filtered" || DotResult=="hidden" ||
+                DotResult=="game" || DotResult=="limit"?DotResult:
+                enqueued==0?"not-queued":played==0?"queued":finished<enqueued?
+                (Owner=="dot"?"playing":"incomplete"):signal<finished?"silent":"complete";
+            return new{stage=s.DotEnabled?s.DotStage:"off",samples=s.DotSamples,turns=s.DotTurns,
+                batches=s.DotCount+s.DotContinuations,queued=DotQueued,started=DotStarted,
+                finished=DotFinished,voiced=DotVoiced,lips=DotLips,result=DotResult,
+                lastView=new{outcome=outcome,samples=s.ViewSamples,turns=s.ViewTurns,
+                    typing=s.ViewTyping,noSelf=s.ViewNoSelf,unconfirmed=s.ViewUnconfirmed,
+                    batches=s.ViewBatches,queued=enqueued,started=played,finished=finished,
+                    voiced=signal,lips=DotLips-startLips}};
+        }
         public bool Waiting {get {return pending!=null;}}
         public long Frames=0;
         readonly Queue<string> completed=new Queue<string>();
@@ -38,6 +62,7 @@ namespace GanyuChat {
             next=0;
         }
         public void Cancel(){
+            if(Owner=="dot" || DotResult=="waiting")DotResult="cancelled";
             pending=null;
             dotTurn=null;
             reading=null;
@@ -85,17 +110,19 @@ namespace GanyuChat {
             }
             bool more=dot && e.type=="Continue";
             if(more){
-                if(key!=dotTurn || dotRemaining<=0 || (owner!=0 && reading!=key))return;
+                if(key!=dotTurn || (owner!=0 && reading!=key))return;
+                if(dotRemaining<=0){DotResult="limit";return;}
             }else if(completed.Contains(key))return;
             if(e.type=="UserPromptSubmit"){
                 if(active[source]==key)return;
                 if(source==Codex)dotTurn=null;
                 Mark(active[source]);
                 active[source]=key;
-                if(Voice.GameMode)return;
+                if(Voice.GameMode){if(dot)DotResult="game";return;}
                 // Only a prompt from the speaker's own chat can interrupt it.
-                if(owner!=0 && owner!=source)return;
+                if(owner!=0 && owner!=source){if(dot)DotResult="waiting";return;}
                 if(dotTurn==null)Cancel();
+                if(dot)DotResult="waiting";
                 Last=e.type;Origin=e.source??"unknown";
                 Set("thinking","focused");
                 Result="thinking";
@@ -107,7 +134,8 @@ namespace GanyuChat {
                 Mark(key);
                 active[source]=null;
             }
-            if(Voice.GameMode){Result="game_paused";return;}
+            if(Voice.GameMode){if(dot)DotResult="game";Result="game_paused";return;}
+            if(Disabled && dot)DotResult="hidden";
             if(Disabled || e.Arrival<=lastSpoken)return;
             string[] sentences;
             string mood="neutral";
@@ -117,6 +145,7 @@ namespace GanyuChat {
             } catch(RegexMatchTimeoutException) {sentences=new string[0];}
             // Filter before preemption: code-only or muted turns never take the channel.
             if(sentences.Length==0 || Muted){
+                if(dot && owner==0)DotResult=Muted?"muted":"filtered";
                 // A code-only or attachment bubble may precede ordinary speech.
                 if(dot && !more && !Muted){dotTurn=key;dotRemaining=Reply.Limit;}
                 if(owner==0){Result=Muted?"muted":"filtered";Set("done",mood);}
@@ -126,7 +155,11 @@ namespace GanyuChat {
                 Cancel();
                 if(dot){dotTurn=key;dotRemaining=Reply.Limit;}
             }
-            if(dot)foreach(string sentence in sentences)dotRemaining-=sentence.Length;
+            if(dot){
+                foreach(string sentence in sentences)dotRemaining-=sentence.Length;
+                DotQueued+=sentences.Length;
+                DotResult=more && Mode=="speaking"?"playing":"queued";
+            }
             lastSpoken=e.Arrival;
             // The cursor survives a natural finish, but never a cancel or a
             // newer accepted reply. Append without resetting playback.
@@ -172,6 +205,11 @@ namespace GanyuChat {
             if(Muted || Disabled || Voice.GameMode || (Input.Local!=null && !Input.Local.DotEnabled))dotTurn=null;
             if(selected!=codexVersion){
                 dotTurn=null;
+                string room=Input.Local.Selected;
+                if(room!=null && room.StartsWith("dot:",StringComparison.Ordinal)){
+                    startQueued=DotQueued;startPlayed=DotStarted;startFinished=DotFinished;
+                    startVoiced=DotVoiced;startLips=DotLips;DotResult="none";
+                }
                 bool pendingCodex=active[Codex]!=null;
                 active[Codex]=null;
                 if(owner==Codex || (pendingCodex && owner==0 && Mode=="thinking" && active[Harness]==null))Cancel();
@@ -206,7 +244,15 @@ namespace GanyuChat {
                 Result="preparing";
                 Voice.Start(pending);pending=null;
             }
+            int started=Voice.Played,finished=Voice.Finished,voiced=Voice.Voiced;
             Voice.Tick();
+            if(Owner=="dot"){
+                DotStarted+=Voice.Played-started;
+                DotFinished+=Voice.Finished-finished;
+                DotVoiced+=Voice.Voiced-voiced;
+                if(Voice.Status=="playing")DotResult="playing";
+                if(!Voice.Busy)DotResult=Voice.Status=="error"?"error":"finished";
+            }
             if(Voice.Status=="playing" && Mode!="speaking"){Result="playing";Set("speaking",Mood);}
             if(Voice.Status=="loading" && Mode=="speaking"){Result="preparing";Set("thinking",Mood);}
             if(!Voice.Busy && (Mode=="speaking" || Mode=="thinking" && Voice.Status=="error")){
@@ -221,7 +267,10 @@ namespace GanyuChat {
                 mouth=Mode=="speaking"?Voice.Mouth:0,form=Mode=="speaking"?Voice.Form:0,nod=nod,
                 question=Mode=="speaking" && Voice.Question,meter=meter});
             if(link!=null?link.Send(view,pose):Render.Ask(pose)){
-                if(Mode=="speaking"){TalkFrames++; if(Voice.Mouth>.18)MouthFrames++;}
+                if(Mode=="speaking"){
+                    TalkFrames++;
+                    if(Voice.Mouth>.18){MouthFrames++;if(Owner=="dot")DotLips++;}
+                }
                 int period=Mode=="speaking"?38:Mode=="idle"?110:Mode=="thinking"?82:55;
                 next=now+period;
             }

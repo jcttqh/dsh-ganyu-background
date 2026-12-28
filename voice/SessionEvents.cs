@@ -41,6 +41,9 @@ namespace GanyuChat {
         public volatile bool DotEnabled=true;
         public volatile string DotState="waiting";
         public int DotCount,DotContinuations;
+        public volatile string DotStage="no-view";
+        public int DotSamples,DotTurns;
+        internal int ViewSamples,ViewTurns,ViewBatches,ViewTyping,ViewNoSelf,ViewUnconfirmed;
         internal Func<DotFrame> ReadDot=DotAccessibility.Snapshot;
         DotMonitor dot;
         long sampleAt;
@@ -83,6 +86,8 @@ namespace GanyuChat {
             if(IsDot(next)){
                 Selected=next;
                 dot=new DotMonitor();
+                DotStage="no-view";
+                ViewSamples=ViewTurns=ViewBatches=ViewTyping=ViewNoSelf=ViewUnconfirmed=0;
                 sampleAt=clock.ElapsedMilliseconds+180;
                 failures=0;
                 Status="dot";
@@ -138,19 +143,30 @@ namespace GanyuChat {
                 var frame=ReadDot();
                 if(!DotEnabled || shutdown.WaitOne(0) || Refresh(true))return;
                 if(frame==null)failures++;else failures=0;
+                if(frame!=null){
+                    Interlocked.Increment(ref DotSamples);
+                    ViewSamples++;
+                    if(frame.Typing)ViewTyping++;
+                    if(frame.User==null)ViewNoSelf++;
+                }
                 message=dot.Update(frame,clock.ElapsedMilliseconds);
             }catch(Exception){
                 failures++;
                 if(dot!=null)dot.Update(null,clock.ElapsedMilliseconds);
             }
             if(dot==null)return;
+            DotStage=failures>=3?"unavailable":dot.Stage;
+            if(DotStage=="unconfirmed")ViewUnconfirmed++;
             DotState=failures>=3?"unavailable":dot.Generating?"generating":failures==0?"tracking":"waiting";
             sampleAt=clock.ElapsedMilliseconds+(failures>=3?1000:dot.Generating?200:440);
             if(message==null || !DotEnabled || shutdown.WaitOne(0) || Refresh(true))return;
             message.session=Selected;
             message.Version=Version;
             if(message.type=="Stop")Interlocked.Increment(ref DotCount);
+            if(message.type=="UserPromptSubmit")Interlocked.Increment(ref DotTurns);
             if(message.type=="Continue")Interlocked.Increment(ref DotContinuations);
+            if(message.type=="UserPromptSubmit")ViewTurns++;
+            if(message.type=="Stop" || message.type=="Continue")ViewBatches++;
             Interlocked.Increment(ref Count);
             offer(message);
         }

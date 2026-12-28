@@ -213,6 +213,7 @@ namespace GanyuChat {
             key+="-"+actor.Owner+"-"+harness.Connected+"-"+harness.Focus+"-"+harness.Count+"-"+harness.Connects+"-"+actor.Input.Local.Version;
             string dotState=actor.Input.Local.DotState;
             key+="-"+dot.Checked+"-"+dotState+"-"+actor.Input.Local.DotCount+"-"+actor.Input.Local.DotContinuations;
+            key+="-"+actor.Input.Local.DotStage+"-"+actor.DotResult+"-"+actor.DotFinished;
             if(key!=lastKey || now-lastReport>(actor.Mode=="speaking"?500:reading!=null?1000:10000)){
                 RefreshQuality();
                 string message=actor.Render.Status=="retry"?"渲染重试中":actor.Render.Status!="ready"?"加载中":
@@ -260,6 +261,8 @@ namespace GanyuChat {
                     codexChanges=actor.Input.Local.Version,
                     dotEnabled=actor.Input.Local.DotEnabled,dotState=actor.Input.Local.DotState,dotEvents=actor.Input.Local.DotCount,
                     dotContinuations=actor.Input.Local.DotContinuations,
+                    finished=actor.Voice.Finished,voiced=actor.Voice.Voiced,
+                    dotCheck=actor.DotReport(),
                     talkFrames=actor.TalkFrames,mouthFrames=actor.MouthFrames,
                     muted=actor.Muted
                 };

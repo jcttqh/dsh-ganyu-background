@@ -109,7 +109,9 @@ namespace GanyuChat {
                 rows.Add(row);
                 if(row.Has("self")){frame.User=row.Id;self=rows.Count-1;}
             }
-            if(self<0)return null;
+            // An empty conversation (or a greeting without a self row) is
+            // still a valid structural baseline. Never expose its text.
+            if(self<0)return frame;
             var last=rows[rows.Count-1];
             frame.Self=self==rows.Count-1;
             if(frame.Self || frame.Typing || last.Has("grouped-next"))return frame;

@@ -54,6 +54,9 @@ namespace GanyuChat
         public double Form { get; private set; }
         public string Status { get; private set; }
         public int Played { get; private set; }
+        public int Finished { get; private set; }
+        public int Voiced { get; private set; }
+        bool sentenceSignal;
 
         // Desktop playback is HQ only. No alternate worker is configured,
         // even when startup or synthesis fails.
@@ -217,6 +220,14 @@ namespace GanyuChat
                     if (position.Elapsed.TotalSeconds * rate < head.Start + head.Samples) break;
                 }
                 else if (!device.PopDone()) break;
+                // Count only normally retired audio, never buffers released
+                // through reset/cancel. A sentence may span several clips.
+                if(head.First)sentenceSignal=false;
+                if(!sentenceSignal)sentenceSignal=head.HasSignal();
+                if(!head.More){
+                    Finished++;
+                    if(sentenceSignal)Voiced++;
+                }
                 output.Dequeue();
                 if (output.Count != 0) StartHead();
                 else
@@ -590,6 +601,16 @@ namespace GanyuChat
             }
 
             string Tag(int i) { return Encoding.ASCII.GetString(Wav, i, 4); }
+
+            public bool HasSignal()
+            {
+                // A few isolated spikes are insufficient. Inspect only the
+                // existing synthesis buffer, with no microphone or recording.
+                int count = 0;
+                for (int i = offset; i < offset + samples * 2; i += 2)
+                    if (Math.Abs((int)BitConverter.ToInt16(Wav, i)) >= 128 && ++count >= 32) return true;
+                return false;
+            }
 
             public void Measure(double seconds, out double open, out double shape)
             {

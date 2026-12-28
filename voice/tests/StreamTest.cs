@@ -46,6 +46,7 @@ namespace GanyuChat
                 Pump(s, () => !s.Busy);
                 Check(s.Played == 2 && !s.Fallback && s.Status == "idle" && s.Underruns == 0, "continuous queue");
                 Check(s.WorkerId == worker && s.FirstAudioMs == firstAudio, "append reset the worker or first audio time");
+                Check(s.Finished == 2 && s.Voiced == 2, "count multiblock only once on completion");
                 Console.WriteLine("PASS early audio {0} ms, mid-stream append, two sentences, no gaps", s.FirstAudioMs);
                 s.Start(new[] { "gap" });
                 Pump(s, () => s.Underruns == 1);
@@ -58,10 +59,20 @@ namespace GanyuChat
                 Check(!s.Question && s.Underruns == 0 && s.Mouth == 0, "empty output on cancel");
                 Pump(s, () => !s.Busy);
                 Check(s.Played == 5 && s.WorkerId == worker && !s.Fallback, "drain old chunks and reuse worker");
+                Check(s.Finished == 4 && s.Voiced == 4, "exclude cancelled blocks");
                 s.Start(new[] { "partial", "single" });
                 Pump(s, () => !s.Busy);
                 Check(s.Played == 7 && s.Fallback && s.Reason == "hq_synthesis", "no repeated partial sentence");
+                Check(s.Finished == 5 && s.Voiced == 5, "partial failure not counted as complete");
                 Console.WriteLine("PASS gap handling, interrupt, drain, legacy reply and partial failure");
+            }
+            using (var s = new Speech(true, Path.GetFullPath(@"tests\MockStream.ps1"),
+                Path.GetFullPath(@"tests\MockStandard.ps1")))
+            {
+                s.Start(new[] { "silent" });
+                Pump(s, () => !s.Busy);
+                Check(s.Played == 1 && s.Finished == 1 && s.Voiced == 0, "silent clip");
+                Console.WriteLine("PASS silent PCM is not marked as voice");
             }
         }
     }

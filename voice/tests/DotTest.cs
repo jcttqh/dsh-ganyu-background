@@ -80,6 +80,57 @@ namespace GanyuChat {
             Check(Reply.Sentences("这是一段很长的话。",3)[0].Length<=3,"remaining budget");
             Console.WriteLine("PASS Dot grouped, repeated, delayed, multi-paragraph and appended messages, no reread and safe suffix");
         }
+        static DotFrame PhoneFrame(bool typing,params DotNode[] rows){
+            var list=Node("message-list",rows);
+            var indicator=Node("typing-indicator");
+            if(typing)indicator.Children.Add(Text("typing"));
+            list.Children.Add(indicator);
+            return DotAccessibility.Extract(Node("conversation-viewport",list));
+        }
+        static void PhoneReply(DotMonitor monitor,MessageEvent start,DotFrame frame,string expected){
+            Check(start!=null && start.type=="UserPromptSubmit" && start.source=="dot","mobile prompt");
+            Check(monitor.Update(frame,1600)==null,"mobile reply settling");
+            var answer=monitor.Update(frame,2100);
+            Check(answer!=null && answer.type=="Stop" && answer.turn==start.turn && answer.text==expected,"mobile reply once in order");
+            Check(monitor.Update(frame,2800)==null,"mobile reply not repeated");
+        }
+        static void PhoneSync(){
+            var anchored=new DotMonitor();
+            Check(anchored.Update(Page(),0)==null,"mobile baseline");
+            var first=Row("p1",false,"第一条。",false);
+            first.Classes+=" grouped-next";
+            var synced=PhoneFrame(false,Row("u0",true,"原问题"),Row("new-a0",false,"历史消息"),
+                Row("phone",true,"手机问题"),first,Row("p2",false,"第二条。"));
+            PhoneReply(anchored,anchored.Update(synced,700),synced,"第一条。\n第二条。");
+
+            var rebuilt=new DotMonitor();
+            rebuilt.Update(Page(),0);
+            var prompt=Row("remote",true,"手机提问");
+            Check(rebuilt.Update(PhoneFrame(false,prompt),500)==null && !rebuilt.Generating,"rebuilt tree waits for typing");
+            var live=rebuilt.Update(PhoneFrame(true,prompt),1050);
+            PhoneReply(rebuilt,live,PhoneFrame(false,prompt,Row("remote-a",false,"同步回答。")),"同步回答。");
+            var history=PhoneFrame(false,Row("past",true,"旧问题"),Row("past-a",false,"旧回答"));
+            history.ReadAnswer=delegate{throw new Exception("read detached history");};
+            Check(rebuilt.Update(history,3000)==null && rebuilt.Update(history,3700)==null,"detached history skipped");
+            var back=PhoneFrame(false,prompt,Row("remote-a",false,"同步回答。"));
+            back.ReadAnswer=delegate{throw new Exception("reread upon return");};
+            Check(rebuilt.Update(back,4000)==null && rebuilt.Update(back,4700)==null,"return without replay");
+
+            var greeted=new DotMonitor();
+            var greeting=Row("welcome",false,"欢迎");
+            var baseline=PhoneFrame(false,greeting);
+            Check(baseline!=null && baseline.User==null && baseline.ReadAnswer==null &&
+                greeted.Update(baseline,0)==null,"greeting is a structural baseline only");
+            var firstTurn=PhoneFrame(false,greeting,prompt,Row("reply",false,"首次回答。"));
+            PhoneReply(greeted,greeted.Update(firstTurn,900),firstTurn,"首次回答。");
+
+            var fresh=new DotMonitor();
+            Check(fresh.Update(PhoneFrame(false,prompt),0)==null && fresh.Update(PhoneFrame(false,prompt),650)==null &&
+                !fresh.Generating,"first self alone is insufficient");
+            PhoneReply(fresh,fresh.Update(PhoneFrame(true,prompt),1150),
+                PhoneFrame(false,prompt,Row("reply",false,"确认生成。")),"确认生成。");
+            Console.WriteLine("PASS mobile sync, replaced tail, delayed typing, greeting baseline and history isolation");
+        }
         static void State(){
             string key=new string('a',64)+"~"+new string('9',32);
             Check(CodexRoute.DotKey("/dots/"+key+"?mode=chat")=="dot:"+key,"dot route");
@@ -113,6 +164,12 @@ namespace GanyuChat {
         static volatile string choice;
         static volatile DotFrame current;
         static Actor actor;
+        static void CheckOutcome(string expected){
+            var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+            string report=json.Serialize(actor.DotReport());
+            Check(report.Contains("\"outcome\":\""+expected+"\""),"view outcome "+expected);
+            Check(!report.Contains("demo") && !report.Contains("测试回复") && !report.Contains("私密"),"metadata only");
+        }
         static void Until(Func<bool> check,string label){
             var watch=Stopwatch.StartNew();
             do{
@@ -157,6 +214,7 @@ namespace GanyuChat {
                 current=Page();choice="dot:demo";
                 Until(()=>l.DotState=="tracking" && actor.Render.Status=="ready","bind");
                 Check(l.Count==0 && actor.Voice.Played==0,"skip history");
+                CheckOutcome("no-new-turn");
                 Check(!l.Accept(new MessageEvent{session=choice}),"no hook crossover");
                 current=Page("u1",null,true);
                 Until(()=>actor.Mode=="thinking" && l.DotState=="generating","thinking");
@@ -168,19 +226,30 @@ namespace GanyuChat {
                 Until(()=>actor.Voice.Played==2 && actor.Mode=="speaking","follow-up plays");
                 Until(()=>actor.Owner=="none" && !actor.Voice.Busy,"natural end");
                 Check(l.DotCount==1 && l.DotContinuations==1 && actor.Voice.WorkerId==worker,"same turn");
+                CheckOutcome("complete");
+                Check(actor.DotQueued==2 && actor.DotStarted==2 && actor.DotFinished==2 &&
+                    actor.DotVoiced==2 && actor.DotLips>0,"two completed Dot sentences with voice and lips");
                 long lips=actor.MouthFrames;
+                var priorLips=actor.DotLips;
                 current=Bubbles("测试回复。","后续消息。","停顿后再继续。");
                 Until(()=>actor.Owner=="dot" && actor.Voice.Played==3 && actor.MouthFrames>lips,"resume after silence with animation");
+                Check(actor.DotQueued==3 && actor.DotStarted==3 && actor.DotFinished==2 &&
+                    actor.DotVoiced==2 && actor.DotLips>priorLips,"third Dot sentence in progress");
+                var animated=actor.DotLips;
                 actor.Input.Events.Enqueue(new MessageEvent{type="Stop",turn="h",source="harness",text="测试朗读。"});
                 Until(()=>actor.Owner=="harness" && actor.Mode=="speaking","Harness preempts");
                 Check(worker==actor.Voice.WorkerId,"same voice");
                 current=Bubbles("测试回复。","后续消息。","停顿后再继续。","旧回复不能抢回。");
                 Until(()=>l.DotContinuations==3 && actor.Owner=="none" && actor.Input.Events.IsEmpty,"Harness finishes");
                 Check(actor.Voice.Played==4,"stale continuation ignored");
+                CheckOutcome("cancelled");
+                Check(actor.DotQueued==3 && actor.DotStarted==3 && actor.DotFinished==2 &&
+                    actor.DotVoiced==2 && actor.DotLips==animated,"Harness and interrupted Dot sentence excluded");
                 actor.Input.Events.Enqueue(new MessageEvent{type="Stop",turn="h-again",source="harness",text="继续测试。"});
                 Until(()=>actor.Owner=="harness" && actor.Mode=="speaking","Harness active before switch");
                 choice="dot:other";
                 Until(()=>l.Selected==choice && l.DotState=="tracking","room switch");
+                CheckOutcome("no-new-turn");
                 Check(actor.Owner=="harness" && l.DotCount==1,"keep Harness voice");
                 actor.Input.Events.Enqueue(new MessageEvent{type="Stop",turn="h2",source="harness",text="测试朗读。"});
                 Until(()=>actor.Owner=="harness" && actor.Mode=="speaking","second Harness");
@@ -202,6 +271,9 @@ namespace GanyuChat {
                 Console.WriteLine("PASS silent Dot / Harness, mouth, reuse worker, switch, disable and no history replay");
             }
         }
-        static void Main(){State();Parts();SpeechFlow();QueueCases();}
+        static void Main(){
+            Directory.SetCurrentDirectory(AppDomain.CurrentDomain.BaseDirectory);
+            State();Parts();PhoneSync();SpeechFlow();QueueCases();
+        }
     }
 }
